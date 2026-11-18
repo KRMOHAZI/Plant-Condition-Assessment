@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+.mpl-cache/
+.torch-cache/
+data/
+artifacts/
