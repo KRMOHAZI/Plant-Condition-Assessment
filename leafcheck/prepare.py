@@ -1,4 +1,4 @@
-"""Prepare a grouped, deterministic four-class split from the PlantVillage ZIP."""
+"""Prepare grouped train, validation and test splits from a PlantVillage ZIP."""
 
 import argparse
 import json
@@ -13,8 +13,6 @@ from time import sleep
 from urllib.parse import quote
 from urllib.request import urlopen
 from zipfile import ZipFile
-
-from leafcheck.diseases import TOMATO_DISEASES
 
 REVISION = "7f7ecc7e1eaca78107e3affe7cb5abd9427e139a"
 SOURCE = f"https://raw.githubusercontent.com/spMohanty/PlantVillage-Dataset/{REVISION}"
@@ -55,7 +53,7 @@ def leaf_id(filename, label, leaf_map):
     return key
 
 
-def prepare(archive_path, output, limit, seed, dataset_source):
+def prepare(archive_path, output, limit, seed, dataset_source, class_order=()):
     if output.exists():
         raise ValueError(f"{output} already exists. Choose a new directory.")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -64,18 +62,24 @@ def prepare(archive_path, output, limit, seed, dataset_source):
     with ZipFile(archive_path) as archive, TemporaryDirectory(dir=output.parent) as temp:
         work = Path(temp) / "dataset"
         entries = sorted(archive.namelist())
-        map_entry = next((name for name in entries if name.endswith(f"/{LEAF_MAP}")), None)
+        map_entry = next((name for name in entries if name == LEAF_MAP or name.endswith(f"/{LEAF_MAP}")), None)
         if map_entry is None:
             raise ValueError("The archive is missing the PlantVillage leaf grouping metadata.")
         leaf_map = json.loads(archive.read(map_entry))
-        by_class = {label: defaultdict(list) for label in TOMATO_DISEASES}
+        by_class = {label: defaultdict(list) for label in class_order}
         for name in entries:
             path = PurePosixPath(name)
-            if len(path.parts) != 5 or path.parts[1:3] != ("raw", "color"):
+            if len(path.parts) < 4 or path.parts[-4:-2] != ("raw", "color"):
                 continue
             label = path.parent.name
-            if label in by_class and path.suffix.lower() in {".jpg", ".jpeg", ".png"}:
-                by_class[label][leaf_id(path.name, label, leaf_map)].append(name)
+            if label in {".", ".."} or (class_order and label not in class_order):
+                continue
+            if path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                groups = by_class.setdefault(label, defaultdict(list))
+                groups[leaf_id(path.name, label, leaf_map)].append(name)
+
+        if len(by_class) < 2:
+            raise ValueError("The archive must contain at least two class folders under raw/color.")
 
         for label, grouped_images in by_class.items():
             groups = list(grouped_images.values())
@@ -97,7 +101,7 @@ def prepare(archive_path, output, limit, seed, dataset_source):
                 destination = work / split / label
                 destination.mkdir(parents=True)
                 for image in images:
-                    with archive.open(image) as source, (destination / PurePosixPath(image).name).open("wb") as target:
+                    with archive.open(image) as source, (destination / PurePosixPath(image).name).open("xb") as target:
                         shutil.copyfileobj(source, target)
                 counts[label][split] = len(images)
 
@@ -113,7 +117,8 @@ def prepare(archive_path, output, limit, seed, dataset_source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, nargs="?", help="Local PlantVillage ZIP (downloads the demo subset if omitted).")
+    parser.add_argument("archive", type=Path, nargs="?",
+                        help="Local PlantVillage ZIP. Includes all RGB classes. Omit to download the demo subset.")
     parser.add_argument("--output", type=Path, default=Path("data/plantvillage"))
     parser.add_argument("--limit-per-class", type=int)
     parser.add_argument("--seed", type=int, default=42)
@@ -128,7 +133,10 @@ def main():
         with TemporaryDirectory() as temporary:
             archive = Path(temporary) / "plantvillage_demo.zip"
             fetch_demo_archive(archive)
-            prepare(archive, args.output, args.limit_per_class, args.seed, f"PlantVillage RGB demo @ {REVISION}")
+            from leafcheck.diseases import TOMATO_DISEASES
+
+            prepare(archive, args.output, args.limit_per_class, args.seed,
+                    f"PlantVillage RGB demo @ {REVISION}", tuple(TOMATO_DISEASES))
 
 
 if __name__ == "__main__":

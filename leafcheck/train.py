@@ -58,12 +58,15 @@ def save_plots(output, history, expected, predicted, labels):
     fig.savefig(output / "learning_curves.png", dpi=150)
     plt.close(fig)
 
-    names = [label.split("___")[-1].replace("_", " ") for label in labels]
-    fig, axis = plt.subplots(figsize=(6.5, 5.2), layout="constrained")
+    names = [label.replace("___", " / ").replace("_", " ").strip() for label in labels]
+    size = max(6.5, min(0.34 * len(labels) + 4, 30))
+    fig, axis = plt.subplots(figsize=(size, size), layout="constrained")
     ConfusionMatrixDisplay.from_predictions(
         expected, predicted, labels=list(range(len(labels))), display_labels=names,
-        cmap="Greens", colorbar=False, xticks_rotation=35, ax=axis,
+        cmap="Greens", colorbar=False, xticks_rotation=90 if len(labels) > 15 else 35,
+        include_values=len(labels) <= 15, ax=axis,
     )
+    axis.tick_params(axis="both", labelsize=8)
     axis.set_title("Held-out test set")
     fig.savefig(output / "confusion_matrix.png", dpi=150)
     plt.close(fig)

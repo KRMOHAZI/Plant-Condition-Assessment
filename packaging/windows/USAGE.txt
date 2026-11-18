@@ -1,0 +1,9 @@
+LeafCheck for Windows x64
+
+1. Extract the ZIP.
+2. Open the LeafCheck folder and double-click LeafCheck.exe.
+3. Keep the console window open while you use the app in your browser.
+4. Press Ctrl+C in the console or close it to stop the app.
+
+The portable app includes the prediction runtime and trained classifiers.
+The server listens only on this computer. Photos are processed locally.

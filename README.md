@@ -1,8 +1,23 @@
 # LeafCheck
 
-토마토 잎 사진으로 **정상, 겹무늬병, 잎곰팡이병, 셉토리아 잎반점병** 중 가장 가능성이 높은 범주를 예측하는 대학 기말 프로젝트입니다. Streamlit 화면에서 사진을 업로드하거나 테스트 세트의 예시를 선택할 수 있습니다. 분석 화면은 모델 점수, 질병 특징, 참고 링크를 표시하고, 모델 성능 화면은 CNN과 MobileNetV2의 테스트 결과를 비교합니다.
+잎 사진으로 **식물 종류와 잎의 상태**를 예측하는 대학 기말 프로젝트입니다. 모델은 데이터의 범주 폴더에서 분류 대상을 읽습니다. Streamlit에서 사진을 업로드하거나 테스트 세트의 예시를 선택하면 모델 점수를 볼 수 있고, 상세 자료가 등록된 범주에는 질병 특징과 참고 링크도 표시합니다. 모델 성능 화면에서는 CNN과 MobileNetV2의 테스트 결과를 비교합니다.
 
 ## 설치와 실행
+
+### Windows 실행 파일
+
+Windows 10/11 x64에서는 배포용 ZIP을 **모두 압축 해제**한 뒤 `LeafCheck\LeafCheck.exe`를 더블클릭하세요. 준비가 끝나면 기본 브라우저가 열립니다. 앱을 사용하는 동안 실행 창을 열어 두고, 종료하려면 실행 창을 닫거나 Ctrl+C를 누르세요. 앱과 학습 모델이 ZIP에 포함되어 있으며 사진 분석은 PC에서 실행됩니다.
+
+배포용 ZIP을 다시 만들려면 Go와 학습 환경을 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 다른 학습 결과를 묶으려면 `--models`로 CNN 및 MobileNetV2 산출물 폴더를 지정하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
+
+```bash
+python -m pip install onnx==1.20.1
+python packaging/windows/build.py --models artifacts/multiplant
+```
+
+출력은 `dist/LeafCheck-Windows-x64.zip`입니다. Windows 실행 파일은 학습된 PyTorch 모델을 ONNX로 변환해 사용합니다.
+
+### 개발 환경 설치
 
 Python 3.10 이상이 필요합니다. 아래는 Linux/macOS용 CPU 설치 예시이며, Python 3.12로 검증했습니다. Windows에서는 가상 환경을 `.venv\Scripts\activate`로 활성화합니다. CUDA를 사용할 경우 환경에 맞는 PyTorch·torchvision을 설치한 뒤 나머지 요구 사항을 설치하세요.
 
@@ -11,12 +26,49 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r requirements.txt
+```
+
+### 여러 식물 학습
+
+PlantVillage 전체 ZIP에는 사과, 옥수수, 포도, 감자, 토마토 등 14개 작물의 총 38개 식물·상태 범주가 있습니다. ZIP을 지정하면 `raw/color/` 아래의 범주를 모두 읽고 잎 그룹 기준으로 분할합니다.
+
+```bash
+mkdir -p data
+curl -fL https://codeload.github.com/spMohanty/PlantVillage-Dataset/zip/7f7ecc7e1eaca78107e3affe7cb5abd9427e139a -o data/plantvillage.zip
+python -m leafcheck.prepare data/plantvillage.zip --output data/plantvillage-all
+python -m leafcheck.train --data data/plantvillage-all --output artifacts/multiplant --epochs 8 --image-size 128
+LEAFCHECK_ARTIFACTS=artifacts/multiplant LEAFCHECK_SAMPLES=data/plantvillage-all/test python -m streamlit run app.py
+```
+
+전체 ZIP은 용량이 큽니다. 짧은 실험을 하려면 데이터 준비 시 `--limit-per-class 60`을 추가해 범주당 사진 수를 줄일 수 있습니다.
+
+클라우드에서 범주당 60장, 총 2,280장으로 4 에포크를 학습했습니다(`--image-size 96`). 테스트 사진 342장에서 CNN은 정확도 38.89%와 Macro F1 0.3545, MobileNetV2는 정확도 76.02%와 Macro F1 0.7546을 기록했습니다.
+
+### 자체 데이터로 새 식물 추가
+
+사진을 `train/`, `val/`, `test/`로 나눈 다음 각 분할에 동일한 범주 폴더를 만들고 사진을 넣으세요.
+
+```text
+data/my-plants/
+├── train/
+│   ├── Basil___healthy/
+│   ├── Basil___leaf_spot/
+│   └── Lettuce___healthy/
+├── val/   (같은 범주 폴더)
+└── test/  (같은 범주 폴더)
+```
+
+같은 잎에서 찍은 사진은 한 분할에만 넣으세요. 폴더 이름이 `식물이름___상태`이면 웹 화면에 식물과 상태가 함께 표시됩니다. 정상은 `healthy`로 표기하세요. `python -m leafcheck.train --data data/my-plants --output artifacts/my-plants`로 학습하고, 실행할 때 `LEAFCHECK_ARTIFACTS=artifacts/my-plants`와 `LEAFCHECK_SAMPLES=data/my-plants/test`를 사용하세요. 지원 식물과 상태는 학습에 포함시킨 범주에 따라 달라집니다.
+
+### 빠른 토마토 데모
+
+```bash
 python -m leafcheck.prepare
 python -m leafcheck.train --epochs 8 --image-size 128
 python -m streamlit run app.py
 ```
 
-`prepare`는 저장소에 기록된 목록을 사용해 PlantVillage의 고정 커밋에서 원본 RGB 사진 1,440장과 잎 그룹 메타데이터를 내려받습니다. 저장 위치는 `data/plantvillage`입니다. 동일 폴더를 덮어쓰지 않으므로 다른 실험에는 `--output`을 지정하세요. 데이터 준비에는 GitHub 원본 파일 접근이 필요하며, 기본 MobileNetV2 학습은 PyTorch의 ImageNet 가중치를 처음 한 번 받습니다.
+ZIP 없이 `prepare`를 실행하면 이전 토마토 데모를 재현하도록 고정된 RGB 사진 1,440장과 잎 그룹 메타데이터가 `data/plantvillage`에 저장됩니다. 데이터 준비 명령은 기존 폴더를 덮어쓰지 않습니다. 기본 MobileNetV2 학습은 PyTorch의 ImageNet 가중치를 처음 한 번 받습니다.
 
 웹에서 10MB 이하의 JPG·PNG·WEBP 파일을 업로드할 수 있습니다. 명령줄에서 같은 모델로 사진을 예측하려면 다음을 실행하세요.
 
@@ -26,15 +78,13 @@ python -m leafcheck.model /path/to/leaf.jpg --checkpoint artifacts/mobilenet_v2/
 
 ## 모델 학습 및 평가
 
-- **데이터 분할** — PlantVillage 메타데이터의 잎 그룹을 클래스 안에서 약 70/15/15로 분할합니다. 메타데이터에 없는 파일은 이름으로 묶으며, 정상 잎의 `GH_HL Leaf` 촬영 변형은 번호 기준으로 묶습니다. 이 실행에서 학습 1,022장, 검증 208장, 테스트 210장을 사용했습니다.
+- **데이터 분할** — PlantVillage 메타데이터의 잎 그룹을 범주 안에서 약 70/15/15로 분할합니다. 메타데이터에 없는 파일은 이름으로 묶으며, 정상 잎의 `GH_HL Leaf` 촬영 변형은 번호 기준으로 묶습니다.
 - **CNN** — 합성곱 블록 네 개와 분류기를 무작위 초기화해 학습합니다.
 - **MobileNetV2** — ImageNet 가중치를 불러와 특징 추출부를 고정하고 분류기를 학습합니다. `--from-scratch`를 사용하면 전체 모델을 무작위 초기화해 학습합니다.
 - **평가** — 모델마다 검증 Macro F1이 가장 높은 에포크를 선택한 뒤 테스트 세트에서 정확도, Macro F1, 범주별 정밀도·재현율을 계산합니다. 앱의 기본 모델도 검증 Macro F1 기준으로 선택됩니다.
 - **산출물** — `artifacts/<모델>/` 아래에 `model.pt`, `metrics.json`, `learning_curves.png`, `confusion_matrix.png`가 생성됩니다. 생성된 데이터와 산출물은 Git에서 제외됩니다.
 
-전체 PlantVillage ZIP을 가지고 있다면 `python -m leafcheck.prepare /path/to/archive.zip --output data/full`로 같은 네 범주의 전체 사진을 준비할 수 있습니다. `python -m leafcheck.train --data data/full --output artifacts/full`로 별도 학습하세요. 자체 데이터로 실험할 경우 `train/`, `val/`, `test/` 각각에 동일한 이름의 범주별 폴더를 두면 됩니다. 앱에서 별도 모델 폴더를 보려면 `LEAFCHECK_ARTIFACTS`를 설정하세요.
-
-## 결과 해석
+## 토마토 데모 평가 결과
 
 아래는 시드 42, 이미지 크기 128×128, 8 에포크로 학습한 결과입니다. PlantVillage 테스트 세트로 내부 성능을 측정했고, PlantDoc의 별도 테스트 폴더에서 지원하는 네 범주의 사진 34장으로 추가 점검했습니다.
 

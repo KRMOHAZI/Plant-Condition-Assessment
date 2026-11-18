@@ -5,11 +5,11 @@ import json
 from dataclasses import dataclass
 
 import torch
-from PIL import Image, ImageOps
 from torch import nn
 from torchvision import models, transforms
 
-MODEL_NAMES = {"cnn": "CNN", "mobilenet_v2": "MobileNetV2"}
+from leafcheck import MODEL_NAMES
+from leafcheck.images import read_image
 
 
 class LeafCNN(nn.Module):
@@ -61,15 +61,6 @@ def image_transform(size, training=False):
         *steps, transforms.ToTensor(),
         transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
     ])
-
-
-def read_image(source):
-    with Image.open(source) as image:
-        if image.format not in {"JPEG", "PNG", "WEBP"}:
-            raise ValueError("JPG, PNG 또는 WEBP 이미지가 필요합니다.")
-        if image.width * image.height > 25_000_000:
-            raise ValueError("2,500만 픽셀 이하의 이미지를 사용해 주세요.")
-        return ImageOps.exif_transpose(image).convert("RGB")
 
 
 @dataclass

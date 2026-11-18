@@ -1,4 +1,4 @@
-"""Reference information for the four classes in the tomato demo."""
+"""Display plant and condition labels, with reference details where available."""
 
 from dataclasses import dataclass
 
@@ -38,7 +38,51 @@ TOMATO_DISEASES = {
     ),
 }
 
+PLANT_NAMES = {
+    "Apple": "사과",
+    "Blueberry": "블루베리",
+    "Cherry_(including_sour)": "체리",
+    "Corn_(maize)": "옥수수",
+    "Grape": "포도",
+    "Orange": "오렌지",
+    "Peach": "복숭아",
+    "Pepper,_bell": "피망",
+    "Potato": "감자",
+    "Raspberry": "라즈베리",
+    "Soybean": "대두",
+    "Squash": "호박",
+    "Strawberry": "딸기",
+    "Tomato": "토마토",
+}
+
+
+def label_parts(label):
+    plant, _, condition = label.partition("___")
+    if plant and condition:
+        return plant, condition
+    return None, label
+
+
+def plant_name(plant):
+    return PLANT_NAMES.get(plant, plant.replace("_", " ").strip()) if plant else ""
+
+
+def condition_name(label):
+    reference = TOMATO_DISEASES.get(label)
+    if reference:
+        return reference.name
+    _, condition = label_parts(label)
+    return "정상" if condition.casefold() == "healthy" else condition.replace("_", " ").strip()
+
+
+def health_status(label):
+    plant, condition = label_parts(label)
+    if plant is None:
+        return "예측 범주"
+    return "정상 추정" if condition.casefold() == "healthy" else "질병·이상 의심"
+
 
 def display_name(label):
-    disease = TOMATO_DISEASES.get(label)
-    return disease.name if disease else label.replace("___", " · ").replace("_", " ")
+    plant, _ = label_parts(label)
+    condition = condition_name(label)
+    return f"{plant_name(plant)} · {condition}" if plant else condition
