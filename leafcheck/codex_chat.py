@@ -124,7 +124,7 @@ class CodexClient(QObject):
         ])
 
     def initialize(self):
-        self.request("initialize", {"clientInfo": {"name": "leafcheck", "title": "LeafCheck", "version": "1.4.0"}},
+        self.request("initialize", {"clientInfo": {"name": "leafcheck", "title": "LeafCheck", "version": "1.5.0"}},
                      self.initialized)
 
     def initialized(self, result):

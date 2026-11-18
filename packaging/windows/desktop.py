@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from leafcheck.desktop_chat import ChatPanel
+from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
 from leafcheck.settings import AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 
@@ -65,18 +65,12 @@ QPushButton#settings_button { background: #dcEEE0; border-color: #dcEEE0; font-w
 QPushButton#settings_button:hover { background: #c0dec9; }
 QPushButton#chat_toggle { background: #dcEEE0; border-color: #dcEEE0; font-weight: bold; }
 QPushButton#chat_toggle:hover, QPushButton#chat_toggle:checked { background: #c0dec9; }
-QPushButton#chat_close { padding: 1px 8px; font-size: 19px; }
-QWidget#chat_history { background: #f1f6f1; }
-QLabel#chat_question, QLabel#chat_answer {
-    padding: 9px; border: 1px solid #d7e3d9; border-radius: 8px; background: #ffffff;
-}
-QLabel#chat_question { background: #dceee0; border-color: #c0dec9; }
-QLineEdit, QPlainTextEdit#chat_input {
+QLineEdit {
     padding: 6px; background: #ffffff; color: #1c342c; border: 1px solid #9cb7a7; border-radius: 6px;
     selection-background-color: #25664c; selection-color: #ffffff; placeholder-text-color: #546c60;
 }
-QLineEdit:focus, QPlainTextEdit#chat_input:focus { border-color: #25664c; }
-"""
+QLineEdit:focus { border-color: #25664c; }
+""" + CHAT_STYLE
 
 
 def label(text="", role=None):
@@ -444,10 +438,12 @@ class LeafCheck(QMainWindow):
         content = QHBoxLayout()
         content.setSpacing(12)
         layout.addLayout(content, 1)
-        content.addWidget(self.photo_panel(), 1)
-        content.addWidget(self.result_panel(), 1)
+        self.photo_card, self.result_card = self.photo_panel(), self.result_panel()
+        content.addWidget(self.photo_card, 1)
+        content.addWidget(self.result_card, 1)
         self.chat = ChatPanel(self.database.with_name("Codex"), self)
         self.chat.dismissed.connect(lambda: self.chat_button.setChecked(False))
+        self.chat.expanded_changed.connect(self.expand_chat)
         self.chat.shutdown_ready.connect(self.close)
         content.addWidget(self.chat, 1)
         self.chat.hide()
@@ -456,8 +452,15 @@ class LeafCheck(QMainWindow):
 
     def toggle_chat(self, opened):
         self.chat.setVisible(opened)
+        if not opened:
+            self.chat.reset_expanded()
         if opened and self.chat.composer.isEnabled():
             self.chat.composer.setFocus()
+
+    def expand_chat(self, expanded):
+        self.photo_card.setVisible(not expanded)
+        self.result_card.setVisible(not expanded)
+        self.statistics.setVisible(not expanded)
 
     def photo_panel(self):
         card, layout = panel()

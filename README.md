@@ -6,7 +6,7 @@
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.4.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.4.0.exe)
+[LeafCheck-Setup-1.5.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.5.0.exe)
 
 Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
@@ -43,7 +43,7 @@ python packaging/windows/build.py
 2. **내려받고 ChatGPT로 로그인**을 누릅니다. 공식 OpenAI Windows용 Codex 패키지(약 180MB)를 내려받아 무결성을 확인한 뒤 기본 브라우저에 로그인 화면을 엽니다.
 3. Codex를 사용할 수 있는 ChatGPT 계정으로 로그인한 후 앱으로 돌아옵니다. **연결됨**이 표시되면 질문을 입력하고 **보내기** 또는 `Ctrl+Enter`를 누릅니다.
 
-공식 Codex가 브라우저 로그인과 로그인 정보를 관리합니다. 다음 실행에서도 로그인 상태를 확인하며, **로그아웃**으로 연결을 해제할 수 있습니다. **새 대화**를 눌러 새 주제를 시작합니다. Codex에는 채팅에 입력한 텍스트만 전송하며 잎 사진의 CNN 분석은 PC에서 실행합니다.
+공식 Codex가 브라우저 로그인과 로그인 정보를 관리합니다. 다음 실행에서도 로그인 상태를 확인하며, **로그아웃**으로 연결을 해제할 수 있습니다. 채팅창 상단의 **+**로 대화를 시작하고, 목록에서 앱을 실행하는 동안 만든 대화로 전환할 수 있습니다. 확대 버튼을 누르면 채팅창이 분석 영역까지 넓어집니다. 입력창 아래 **Codex** 버튼으로 모델을 검색하고 선택한 모델이 지원하는 추론 수준을 설정할 수 있습니다. Codex에는 채팅에 입력한 텍스트만 전송하며 잎 사진의 CNN 분석은 PC에서 실행합니다.
 
 ### 개발 환경 설치
 
