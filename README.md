@@ -6,7 +6,7 @@
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.5.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.5.0.exe)
+[LeafCheck-Setup-1.6.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.6.0.exe)
 
 Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
@@ -16,9 +16,13 @@ Windows 앱은 첫 분석에서 PlantVillage 공개 사진 912장(14개 작물, 
 
 **정답 확인·정정**으로 저장한 사진은 다음 새 사진을 분석할 때 학습에 반영됩니다. 저장한 사례나 학습 설정이 그대로면 `%LOCALAPPDATA%\LeafCheck\image-cnn-v1.pt`에 저장된 모델을 재사용합니다. 학습에는 최소 두 종류의 식물·상태 범주가 필요합니다.
 
+**온라인 자료로 학습**을 누르면 사진을 열기 전에도 누락된 기본 자료와 추가 PlantVillage 공개 사진을 모아 CNN을 갱신할 수 있습니다. 추가 사진은 한 번에 최대 152장씩 총 456장까지 수집하며 원본의 해시를 확인해 저장합니다. 추가 자료를 모두 받은 뒤에도 저장된 사진으로 반복 학습할 수 있습니다. 분류 범주와 학습 자료 설정이 맞으면 기존 모델 가중치에서 이어 학습합니다.
+
+분석 결과 오른쪽의 **예측 박스 켜짐/꺼짐** 버튼으로 사진 위 표시를 전환할 수 있습니다. 박스는 Grad-CAM으로 구한 CNN의 강한 반응 영역이며 실제 병변 경계는 다를 수 있습니다.
+
 앱 상단의 **설정**에서 학습 자료, 최대 사례 수, 학습 반복 횟수(기본 24회), 정규화 강도를 바꿀 수 있습니다. **PlantVillage 공개 사진**을 끄고 **내가 확인한 사진 반영**을 켜면 직접 확인한 사진으로만 학습합니다. 설정은 `%LOCALAPPDATA%\LeafCheck\analysis-settings.json`에 보관됩니다. 입력한 사진은 PC에서 처리하며 확인한 정답·축소 사진과 공개 사진 캐시는 `%LOCALAPPDATA%\LeafCheck\reference-library-v1.sqlite3`에 저장합니다.
 
-공개 사진으로 학습한 데스크톱 CNN을 잎 단위로 분리한 PlantVillage 테스트 사진 342장에서 평가했습니다. 237장을 맞혔으며 정확도는 69.3%, Macro F1은 0.6816입니다. 별도 검증 세트에서 범주별 정답 사진 3장씩(총 114장)을 추가한 뒤 다시 학습하니, 같은 테스트에서 246장(71.9%)을 맞혔고 Macro F1은 0.7110이었습니다. 사진 조건과 추가한 정답의 품질에 따라 실제 사용 성능이 달라집니다. 결과 화면의 모델 점수는 후보 순위를 표시하고, 하단의 일치 건수는 사용자가 직접 확인한 첫 후보를 집계합니다.
+기본 공개 사진 912장으로 학습한 데스크톱 CNN을 잎 단위로 분리한 PlantVillage 테스트 사진 342장에서 평가했습니다. 237장을 맞혔으며 정확도는 69.3%, Macro F1은 0.6816입니다. 별도 검증 세트에서 범주별 정답 사진 3장씩(총 114장)을 추가한 뒤 다시 학습하니, 같은 테스트에서 246장(71.9%)을 맞혔고 Macro F1은 0.7110이었습니다. 사진 조건과 추가한 정답의 품질에 따라 실제 사용 성능이 달라집니다. 결과 화면의 모델 점수는 후보 순위를 표시하고, 하단의 일치 건수는 사용자가 직접 확인한 첫 후보를 집계합니다.
 
 앱을 열면 시작 창이 나타납니다. 본 창이 45초 안에 열리지 않으면 시작을 중단하고 실행 기록 위치를 안내합니다. 실행 기록의 기본 경로는 `%LOCALAPPDATA%\LeafCheck\Logs\startup.log`입니다. 이전 버전이 창 없이 실행 중이라면 작업 관리자에서 **LeafCheck**를 종료한 뒤 최신 설치 파일을 실행하세요.
 

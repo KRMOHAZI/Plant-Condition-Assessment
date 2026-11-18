@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QPushButton,
@@ -156,20 +156,37 @@ class Preview(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.setAcceptDrops(True)
         self.original = None
+        self.box = None
         self.set_photo(None)
 
     def set_photo(self, pixmap):
         self.original = pixmap
+        self.box = None
+        self.refresh()
+
+    def set_box(self, box):
+        self.box = box
         self.refresh()
 
     def refresh(self):
         if self.original is None:
             self.setText("잎 사진을 여기에 끌어다 놓으세요")
         else:
-            self.setPixmap(self.original.scaled(
-                self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+            scaled = self.original.scaled(
+                self.contentsRect().size(), Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
-            ))
+            )
+            if self.box and not scaled.isNull():
+                x1, y1, x2, y2 = self.box
+                width, height = scaled.width() - 1, scaled.height() - 1
+                bounds = QRectF(x1 * width, y1 * height, (x2 - x1) * width, (y2 - y1) * height)
+                painter = QPainter(scaled)
+                painter.setPen(QPen(QColor("#18352b"), 5))
+                painter.drawRect(bounds)
+                painter.setPen(QPen(QColor("#d4ff9f"), 2))
+                painter.drawRect(bounds)
+                painter.end()
+            self.setPixmap(scaled)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -201,9 +218,11 @@ class Analysis(QThread):
 
     def run(self):
         try:
-            result = self.library.compare(
-                self.image, self.settings, self.fetching.emit, self.training.emit, self.isInterruptionRequested,
-            )
+            arguments = self.settings, self.fetching.emit, self.training.emit, self.isInterruptionRequested
+            if self.image is None:
+                result = self.library.train_online(*arguments)
+            else:
+                result = self.library.compare(self.image, *arguments)
         except Exception:
             traceback.print_exc()
             self.failed.emit()
@@ -476,6 +495,9 @@ class LeafCheck(QMainWindow):
         layout.addWidget(self.open_button)
         self.sources = wrapping(role="muted")
         layout.addWidget(self.sources)
+        self.train = QPushButton("온라인 자료로 학습")
+        self.train.clicked.connect(self.start_training)
+        layout.addWidget(self.train)
         self.update_sources()
         self.analyze = QPushButton("잎 사진 분석하기")
         self.analyze.setObjectName("primary")
@@ -491,6 +513,9 @@ class LeafCheck(QMainWindow):
         if self.settings.use_feedback:
             names.append("내가 확인한 사진")
         self.sources.setText("학습 자료  " + " · ".join(names))
+        self.train.setEnabled(self.settings.use_public)
+        self.train.setToolTip("PlantVillage 공개 사진을 모아 CNN을 학습합니다." if self.settings.use_public
+                              else "설정에서 PlantVillage 공개 사진을 켜면 온라인 자료를 받을 수 있습니다.")
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self.settings_path, self)
@@ -504,7 +529,15 @@ class LeafCheck(QMainWindow):
 
     def result_panel(self):
         card, layout = panel()
-        layout.addWidget(label("분석 결과", "heading"))
+        heading = QHBoxLayout()
+        heading.addWidget(label("분석 결과", "heading"), 1)
+        self.box_toggle = QPushButton("예측 박스 켜짐")
+        self.box_toggle.setCheckable(True)
+        self.box_toggle.setChecked(True)
+        self.box_toggle.toggled.connect(self.update_box)
+        self.box_toggle.setToolTip("CNN이 가장 높은 예측을 내릴 때 반응한 영역입니다.")
+        heading.addWidget(self.box_toggle)
+        layout.addLayout(heading)
         self.message = wrapping("사진을 선택한 뒤 분석을 시작하세요.", "muted")
         layout.addWidget(self.message)
         scroll = QScrollArea()
@@ -594,45 +627,79 @@ class LeafCheck(QMainWindow):
         for row, *_ in self.matches:
             row.hide()
         self.feedback.setEnabled(False)
+        self.update_box()
+
+    def update_box(self):
+        box = self.result.box if self.result else None
+        visible = self.box_toggle.isChecked()
+        self.preview.set_box(box if visible else None)
+        self.box_toggle.setText("예측 박스 켜짐" if visible else "예측 박스 꺼짐")
+        self.box_toggle.setEnabled(box is not None)
 
     def start_analysis(self):
-        if self.worker is not None or self.image is None:
+        if self.image is not None:
+            self.start_operation(online=False)
+
+    def start_training(self):
+        if self.settings.use_public:
+            self.start_operation(online=True)
+
+    def start_operation(self, *, online):
+        if not self.open_button.isEnabled():
             return
         self.clear_result()
-        self.message.setText("참고 자료를 확인하고 있습니다…")
+        self.message.setText("온라인 학습 자료를 확인하는 중…" if online else "참고 자료를 확인하는 중…")
         self.open_button.setEnabled(False)
+        self.train.setEnabled(False)
         self.analyze.setEnabled(False)
         self.settings_button.setEnabled(False)
-        QTimer.singleShot(0, self.start_worker)
+        QTimer.singleShot(0, lambda: self.start_worker(online))
 
-    def start_worker(self):
+    def start_worker(self, online):
+        if self.close_when_finished:
+            self.finish_analysis()
+            return
         try:
             if self.library is None:
                 from leafcheck.comparison import Library
                 self.library = Library(self.database)
         except Exception:
             traceback.print_exc()
-            self.analysis_failed()
+            self.operation_failed(online)
             self.finish_analysis()
             return
-        self.worker = Analysis(self.library, self.image, self.settings, self)
-        self.worker.completed.connect(self.show_result)
-        self.worker.failed.connect(self.analysis_failed)
+        self.worker = Analysis(self.library, None if online else self.image, self.settings, self)
+        self.worker.completed.connect(self.show_training_result if online else self.show_result)
+        self.worker.failed.connect(lambda: self.operation_failed(online))
         self.worker.fetching.connect(self.show_progress)
         self.worker.training.connect(self.show_training_progress)
         self.worker.finished.connect(self.finish_analysis)
         self.worker.start()
 
     def show_progress(self, checked, total):
-        self.message.setText(f"PlantVillage 참고 사진을 확인하는 중… {checked}/{total}")
+        self.message.setText(f"PlantVillage 공개 사진을 모으는 중… {checked}/{total}")
 
     def show_training_progress(self, epoch, total, count):
         self.message.setText(f"CNN 학습 중… {epoch}/{total}회 · 사진 {count}장")
+
+    def show_training_result(self, result):
+        if result.trained:
+            self.category.setText("온라인 학습 완료")
+            self.message.setText(f"사진 {result.examples}장으로 CNN을 갱신했습니다.")
+        else:
+            self.category.setText("학습을 완료하지 못했습니다")
+            self.message.setText("학습에 필요한 식물·상태 범주를 두 가지 이상 확보한 뒤 다시 시도하세요.")
+        received = f"새 공개 사진 {result.downloaded}장 저장" if result.downloaded else "저장된 공개 사진 사용"
+        if not result.complete:
+            received = f"공개 사진 일부를 받지 못했습니다. {received}"
+        self.summary.setText(received)
+        self.refresh_summary()
 
     def show_result(self, result):
         from leafcheck.images import read_image
 
         self.result = result
+        self.update_box()
         self.message.setText(result.notice or ("CNN 분석이 완료되었습니다." if result.guess else ""))
         self.details.clear()
         self.reference.clear()
@@ -675,7 +742,7 @@ class LeafCheck(QMainWindow):
             traceback.print_exc()
             self.message.setText("정답을 저장할 수 없습니다.")
             return
-        self.show_result(replace(self.result, confirmed=dialog.result_label,
+        self.show_result(replace(self.result, confirmed=dialog.result_label, box=None,
                                  notice="정답을 저장했습니다. 내 사진을 사용하면 다음 새 사진 분석 전에 다시 학습합니다."))
 
     def refresh_summary(self):
@@ -683,18 +750,20 @@ class LeafCheck(QMainWindow):
         accuracy = f" · 직접 확인한 첫 후보 {correct}/{measured}건 일치" if measured else ""
         self.statistics.setText(f"저장된 공개 사진 {public}장 · 내가 확인한 사진 {remembered}장{accuracy}")
 
-    def analysis_failed(self):
-        self.message.setText("사진을 분석할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요.")
+    def operation_failed(self, online):
+        self.message.setText("온라인 학습을 완료할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
+                             if online else "사진을 분석할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요.")
 
     def finish_analysis(self):
         if self.worker is not None:
             self.worker.deleteLater()
             self.worker = None
+        self.open_button.setEnabled(True)
         if self.close_when_finished:
             self.close()
             return
-        self.open_button.setEnabled(True)
         self.settings_button.setEnabled(True)
+        self.train.setEnabled(self.settings.use_public)
         self.analyze.setEnabled(self.image is not None)
 
     def closeEvent(self, event):

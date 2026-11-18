@@ -17,16 +17,17 @@ from leafcheck.images import read_image
 SIZE = 64
 BATCH_SIZE = 32
 MODEL_VERSION = 1
+FILTER_WIDTHS = (16, 32, 48)
 
 
 def build_model(classes):
     layers = []
     channels = 3
-    for width in (16, 32, 48):
+    for width in FILTER_WIDTHS:
         layers.extend((nn.Conv2d(channels, width, 3, padding=1, bias=False), nn.BatchNorm2d(width),
                        nn.ReLU(inplace=True), nn.MaxPool2d(2)))
         channels = width
-    return nn.Sequential(*layers, nn.AdaptiveAvgPool2d(4), nn.Flatten(), nn.Linear(768, 96),
+    return nn.Sequential(*layers, nn.AdaptiveAvgPool2d(4), nn.Flatten(), nn.Linear(channels * 16, 96),
                          nn.ReLU(inplace=True), nn.Dropout(.2), nn.Linear(96, classes))
 
 
@@ -51,7 +52,7 @@ def select_examples(rows, limit):
     return selected
 
 
-def load_or_train(path, examples, settings, progress, cancelled):
+def load_or_train(path, examples, settings, progress, cancelled, *, force=False):
     labels = sorted({row[1] for row in examples})
     if len(labels) < 2 or cancelled():
         return None, labels
@@ -62,24 +63,36 @@ def load_or_train(path, examples, settings, progress, cancelled):
         fingerprint.update(label.encode())
         fingerprint.update(sha256(thumbnail).digest())
     cache_key = fingerprint.hexdigest()
+    sources = [settings.use_public, settings.use_feedback]
     torch.set_num_threads(min(torch.get_num_threads(), 4))
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(42)
         model = build_model(len(labels))
+        resumed = False
+        rounds = 0
         if path.is_file():
             try:
                 saved = torch.load(path, map_location="cpu", weights_only=True)
-                if isinstance(saved, dict) and saved.get("key") == cache_key:
+                exact = isinstance(saved, dict) and saved.get("key") == cache_key
+                compatible = (isinstance(saved, dict) and saved.get("version") == MODEL_VERSION
+                              and saved.get("labels") == labels and saved.get("sources") == sources)
+                if exact or (force and compatible):
                     model.load_state_dict(saved["weights"])
-                    return model.eval(), labels
+                    if not force:
+                        return model.eval(), labels
+                    resumed = True
+                    rounds = saved.get("rounds", 1)
+                    rounds = rounds if type(rounds) is int and rounds > 0 else 1
+                    torch.manual_seed(42 + rounds)
             except (OSError, RuntimeError, KeyError, ValueError, TypeError, EOFError, UnpicklingError):
-                pass
+                model = build_model(len(labels))
 
         progress(0, settings.epochs, len(examples))
         pixels = torch.stack([model_input(read_image(BytesIO(row[3]))) for row in examples])
         label_ids = {label: index for index, label in enumerate(labels)}
         targets = torch.tensor([label_ids[row[1]] for row in examples], dtype=torch.long)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=.002, weight_decay=settings.weight_decay)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=.001 if resumed else .002,
+                                      weight_decay=settings.weight_decay)
         schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=settings.epochs, eta_min=.0003)
         class_weight = torch.bincount(targets, minlength=len(labels)).float().rsqrt()
         loss = nn.CrossEntropyLoss(weight=class_weight, label_smoothing=.05)
@@ -102,7 +115,8 @@ def load_or_train(path, examples, settings, progress, cancelled):
     with NamedTemporaryFile(dir=path.parent, suffix=".pt", delete=False) as file:
         temporary = Path(file.name)
     try:
-        torch.save({"key": cache_key, "weights": model.state_dict()}, temporary)
+        torch.save({"key": cache_key, "weights": model.state_dict(), "labels": labels, "sources": sources,
+                    "version": MODEL_VERSION, "rounds": rounds + 1}, temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -113,3 +127,40 @@ def load_or_train(path, examples, settings, progress, cancelled):
 def predict(model, labels, image):
     scores = model(model_input(image).unsqueeze(0)).softmax(dim=1)[0]
     return [(labels[index], float(scores[index])) for index in scores.argsort(descending=True)[:3].tolist()]
+
+
+def prediction_with_box(model, labels, image):
+    """Return predictions and the strongest connected Grad-CAM region in image coordinates."""
+    with torch.enable_grad():
+        before_pool = len(FILTER_WIDTHS) * 4 - 1
+        maps = model[:before_pool](model_input(image).unsqueeze(0).requires_grad_())
+        logits = model[before_pool:](maps)[0]
+        scores = logits.detach().softmax(dim=0)
+        indices = scores.argsort(descending=True)[:3].tolist()
+        gradients = torch.autograd.grad(logits[indices[0]], maps)[0]
+        saliency = (gradients.mean(dim=(2, 3), keepdim=True) * maps.detach()).sum(dim=1)[0].relu()
+    predictions = [(labels[index], float(scores[index])) for index in indices]
+    return predictions, response_box(saliency.numpy(), image.size)
+
+
+def response_box(saliency, image_size):
+    if not np.isfinite(saliency).all() or saliency.max() <= 0:
+        return None
+    rows, columns = saliency.shape
+    active = saliency >= saliency.max() * .60
+    peak = np.unravel_index(saliency.argmax(), saliency.shape)
+    region, pending = {peak}, [peak]
+    while pending:
+        row, col = pending.pop()
+        for y, x in ((row - 1, col), (row + 1, col), (row, col - 1), (row, col + 1)):
+            if 0 <= y < rows and 0 <= x < columns and active[y, x] and (y, x) not in region:
+                region.add((y, x))
+                pending.append((y, x))
+    ys, xs = zip(*region)
+    width, height = image_size
+    side = min(width, height)
+    left, top = (width - side) / 2, (height - side) / 2
+    return ((left + min(xs) * side / columns) / width,
+            (top + min(ys) * side / rows) / height,
+            (left + (max(xs) + 1) * side / columns) / width,
+            (top + (max(ys) + 1) * side / rows) / height)

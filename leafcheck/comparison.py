@@ -16,6 +16,8 @@ from PIL import Image
 from leafcheck.images import read_image
 
 MANIFEST = Path(__file__).with_name("reference_examples.tsv")
+ONLINE_MANIFEST = Path(__file__).with_name("online_training_examples.tsv")
+ONLINE_BATCH_SIZE = 152
 REVISION = "7f7ecc7e1eaca78107e3affe7cb5abd9427e139a"
 REPOSITORY = "spMohanty/PlantVillage-Dataset"
 SOURCE = f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/raw/color"
@@ -59,6 +61,15 @@ class Comparison:
     matches: list[Match]
     confirmed: str | None
     notice: str
+    box: tuple[float, float, float, float] | None = None
+
+
+@dataclass(frozen=True)
+class TrainingResult:
+    downloaded: int
+    examples: int
+    complete: bool
+    trained: bool
 
 
 def describe(photo):
@@ -106,13 +117,18 @@ def describe(photo):
     return Photo(identity.hexdigest(), relative.tobytes(), thumbnail)
 
 
-def manifest():
-    return [line.split("\t") for line in MANIFEST.read_text(encoding="utf-8").splitlines()]
+def manifest(path=None):
+    return [line.split("\t") for line in (path or MANIFEST).read_text(encoding="utf-8").splitlines()]
+
+
+def reference_url(entry):
+    label, filename, _ = entry
+    return f"{SOURCE}/{quote(label, safe='')}/{quote(filename, safe='')}"
 
 
 def fetch(entry):
-    label, filename, checksum = entry
-    url = f"{SOURCE}/{quote(label, safe='')}/{quote(filename, safe='')}"
+    label, _, checksum = entry
+    url = reference_url(entry)
     with urlopen(url, timeout=6) as response:
         content = response.read(1_000_001)
     if len(content) > 1_000_000 or sha256(content).hexdigest() != checksum:
@@ -165,48 +181,38 @@ class Library:
                 (photo.key, label, guess, photo.features, photo.thumbnail),
             )
 
-    def fetch_examples(self, progress, cancelled):
-        entries = manifest()
+    def fetch_examples(self, progress, cancelled, *, online=False):
         with closing(connect(self.path)) as db:
             known = {row[0] for row in db.execute("SELECT source FROM examples")}
-        pending = [
-            entry for entry in entries
-            if f"{SOURCE}/{quote(entry[0], safe='')}/{quote(entry[1], safe='')}" not in known
-        ]
+        pending = [entry for entry in manifest() if reference_url(entry) not in known]
+        if online:
+            extra = manifest(ONLINE_MANIFEST)
+            for start in range(0, len(extra), ONLINE_BATCH_SIZE):
+                batch = [entry for entry in extra[start:start + ONLINE_BATCH_SIZE] if reference_url(entry) not in known]
+                if batch:
+                    pending.extend(batch)
+                    break
         if not pending:
-            return True
+            return 0, True
         progress(0, len(pending))
-        first = try_reference(pending[0])
-        if first is None:
-            return False
         all_ok = True
-        with closing(connect(self.path)) as db, db:
+        downloaded = 0
+        with closing(connect(self.path)) as db, ThreadPoolExecutor(max_workers=16) as pool:
             insert = "INSERT OR IGNORE INTO examples VALUES (?, ?, ?, ?)"
-            db.execute(insert, first)
-            progress(1, len(pending))
-            with ThreadPoolExecutor(max_workers=16) as pool:
-                for start in range(1, len(pending), 16):
-                    if cancelled():
-                        return False
-                    batch = pending[start:start + 16]
-                    results = list(pool.map(try_reference, batch))
-                    if not any(results):
-                        return False
-                    all_ok = all_ok and all(results)
-                    db.executemany(insert, (result for result in results if result))
-                    progress(start + len(batch), len(pending))
-        return all_ok
+            for start in range(0, len(pending), 16):
+                if cancelled():
+                    return downloaded, False
+                batch = pending[start:start + 16]
+                results = [result for result in pool.map(try_reference, batch) if result]
+                all_ok = all_ok and len(results) == len(batch)
+                with db:
+                    downloaded += db.executemany(insert, results).rowcount
+                progress(start + len(batch), len(pending))
+                if not results:
+                    break
+        return downloaded, all_ok
 
-    def compare(self, image, settings, fetching, training, cancelled):
-        photo = describe(image)
-        notice = ""
-        with closing(connect(self.path)) as db:
-            confirmed = db.execute("SELECT label FROM feedback WHERE key=?", (photo.key,)).fetchone()
-        if confirmed:
-            return Comparison(photo, None, [], confirmed[0], "저장된 정답을 불러왔습니다.")
-        if settings.use_public and not self.fetch_examples(fetching, cancelled):
-            notice = "공개 사진을 모두 받지 못했습니다. 받은 자료를 사용합니다."
-
+    def fit(self, settings, training, cancelled, *, force=False):
         refs = []
         with closing(connect(self.path)) as db:
             if settings.use_feedback:
@@ -216,13 +222,43 @@ class Library:
             if settings.use_public:
                 refs.extend(db.execute("SELECT source, label, features, thumbnail FROM examples ORDER BY source"))
         if len({row[1] for row in refs}) < 2 or cancelled():
-            return Comparison(photo, None, [], None, notice)
+            return None, [], []
 
-        from leafcheck.desktop_model import load_or_train, predict, select_examples
+        if settings.use_public:
+            batches = {reference_url(entry): index // ONLINE_BATCH_SIZE + 1
+                       for index, entry in enumerate(manifest(ONLINE_MANIFEST))}
+            # Prefer recent public batches within each class after confirmed local examples.
+            refs.sort(key=lambda row: batches.get(row[0], 0) if row[0] else float("inf"), reverse=True)
+
+        from leafcheck.desktop_model import load_or_train, select_examples
 
         examples = select_examples(refs, settings.example_limit)
-        model, labels = load_or_train(self.path.with_name("image-cnn-v1.pt"), examples, settings, training, cancelled)
+        model, labels = load_or_train(self.path.with_name("image-cnn-v1.pt"), examples, settings,
+                                     training, cancelled, force=force)
+        return model, labels, examples
+
+    def train_online(self, settings, fetching, training, cancelled):
+        downloaded, complete = self.fetch_examples(fetching, cancelled, online=True)
+        model, _, examples = self.fit(settings, training, cancelled, force=True)
+        return TrainingResult(downloaded, len(examples), complete, model is not None)
+
+    def compare(self, image, settings, fetching, training, cancelled):
+        photo = describe(image)
+        notice = ""
+        with closing(connect(self.path)) as db:
+            confirmed = db.execute("SELECT label FROM feedback WHERE key=?", (photo.key,)).fetchone()
+        if confirmed:
+            return Comparison(photo, None, [], confirmed[0], "저장된 정답을 불러왔습니다.")
+        if settings.use_public:
+            _, complete = self.fetch_examples(fetching, cancelled)
+            if not complete:
+                notice = "공개 사진을 모두 받지 못했습니다. 받은 자료를 사용합니다."
+        model, labels, examples = self.fit(settings, training, cancelled)
         if model is None:
             return Comparison(photo, None, [], None, notice)
-        matches = reference_matches(photo, examples, predict(model, labels, image))
-        return Comparison(photo, matches[0].label, matches, None, notice)
+
+        from leafcheck.desktop_model import prediction_with_box
+
+        predictions, box = prediction_with_box(model, labels, image)
+        matches = reference_matches(photo, examples, predictions)
+        return Comparison(photo, matches[0].label, matches, None, notice, box)
