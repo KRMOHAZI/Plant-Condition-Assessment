@@ -7,6 +7,7 @@ Target amd64-unicode
 !include "nsDialogs.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafCheck"
+!define APP_VERSION "1.0.1"
 Name "LeafCheck"
 OutFile "LeafCheck-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LeafCheck"
@@ -14,11 +15,11 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
-VIProductVersion "1.0.0.0"
+VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=1042 "ProductName" "LeafCheck"
-VIAddVersionKey /LANG=1042 "ProductVersion" "1.0.0"
+VIAddVersionKey /LANG=1042 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1042 "FileDescription" "LeafCheck 설치 프로그램"
-VIAddVersionKey /LANG=1042 "FileVersion" "1.0.0"
+VIAddVersionKey /LANG=1042 "FileVersion" "${APP_VERSION}"
 
 Var Scope
 Var Relaunched
@@ -155,7 +156,7 @@ FunctionEnd
       ${ExitDo}
     ${EndIf}
     System::Call 'kernel32::CloseHandle(p r0)'
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "LeafCheck 창을 닫은 뒤 다시 시도하세요." /SD IDCANCEL IDRETRY +2
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "LeafCheck 창을 닫은 뒤 다시 시도하세요. 창이 보이지 않으면 작업 관리자에서 LeafCheck를 종료하세요." /SD IDCANCEL IDRETRY +2
     Abort
   ${Loop}
 !macroend
@@ -171,7 +172,7 @@ Section "LeafCheck"
   CreateShortCut "$DESKTOP\LeafCheck.lnk" "$INSTDIR\LeafCheck.exe"
   CreateShortCut "$SMPROGRAMS\LeafCheck\LeafCheck.lnk" "$INSTDIR\LeafCheck.exe"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "LeafCheck"
-  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "1.0.0"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\LeafCheck.exe"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

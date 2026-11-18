@@ -2,10 +2,10 @@
 
 import json
 import sys
+import traceback
 from pathlib import Path
 
-from PIL import Image, UnidentifiedImageError
-from PySide6.QtCore import QPoint, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -15,8 +15,6 @@ from PySide6.QtWidgets import (
 
 from leafcheck import MODEL_NAMES
 from leafcheck.diseases import TOMATO_DISEASES, display_name, health_status
-from leafcheck.images import read_image
-from leafcheck.onnx_predictor import OnnxPredictor
 
 ARTIFACTS = Path(__file__).resolve().parent / "artifacts"
 IMAGE_FILTER = "잎 사진 (*.jpg *.jpeg *.png *.webp)"
@@ -82,6 +80,8 @@ def panel(role="panel"):
 
 
 def image_pixmap(image):
+    from PIL import Image
+
     preview = image.copy()
     preview.thumbnail((720, 500), Image.Resampling.LANCZOS)
     view = QImage(preview.tobytes(), preview.width, preview.height,
@@ -161,7 +161,8 @@ class Analysis(QThread):
     def run(self):
         try:
             scores = self.predict(self.model, self.image)
-        except (OSError, RuntimeError, ValueError, KeyError):
+        except (OSError, RuntimeError, ValueError, KeyError, ImportError):
+            traceback.print_exc()
             self.failed.emit()
         else:
             self.completed.emit(scores)
@@ -182,6 +183,7 @@ class LeafCheck(QMainWindow):
             except (OSError, ValueError):
                 continue
         self.predictors = {}
+        self.predictor_type = None
         self.image = None
         self.last_folder = str(Path.home())
         self.worker = None
@@ -331,8 +333,15 @@ class LeafCheck(QMainWindow):
         if self.worker is not None:
             return
         try:
+            from PIL.Image import DecompressionBombError
+            from leafcheck.images import read_image
+        except (ImportError, OSError):
+            traceback.print_exc()
+            self.show_message("사진 처리 기능을 시작할 수 없습니다. LeafCheck를 다시 설치해 주세요.", error=True)
+            return
+        try:
             photo = read_image(path)
-        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
+        except (DecompressionBombError, OSError, ValueError):
             self.image = None
             self.preview.set_photo(None)
             self.filename.setText("JPG, PNG, WEBP 파일을 선택하세요.")
@@ -364,7 +373,7 @@ class LeafCheck(QMainWindow):
 
     def predict(self, model, image):
         if model not in self.predictors:
-            self.predictors[model] = OnnxPredictor(self.models[model])
+            self.predictors[model] = self.predictor_type(self.models[model])
         return self.predictors[model].predict(image)
 
     def start_analysis(self):
@@ -379,6 +388,20 @@ class LeafCheck(QMainWindow):
         self.worker.completed.connect(self.show_result)
         self.worker.failed.connect(self.analysis_failed)
         self.worker.finished.connect(self.finish_analysis)
+        QTimer.singleShot(0, self.start_worker)
+
+    def start_worker(self):
+        if self.predictor_type is None:
+            # Load native Python extensions on the GUI thread before handing
+            # inference to the worker thread. The window is already visible.
+            try:
+                from leafcheck.onnx_predictor import OnnxPredictor
+            except (ImportError, OSError):
+                traceback.print_exc()
+                self.analysis_failed()
+                self.finish_analysis()
+                return
+            self.predictor_type = OnnxPredictor
         self.worker.start()
 
     def analysis_failed(self):
@@ -430,6 +453,8 @@ class LeafCheck(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName("LeafCheck")
+    app.setApplicationDisplayName("LeafCheck")
     app.setStyle("Fusion")
     font = QFont()
     font.setFamilies(["Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", "Arial"])
