@@ -7,7 +7,7 @@ Target amd64-unicode
 !include "nsDialogs.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafCheck"
-!define APP_VERSION "1.0.2"
+!define APP_VERSION "1.0.3"
 !include "install-info.nsh"
 Name "LeafCheck"
 OutFile "LeafCheck-Setup.exe"
@@ -36,6 +36,8 @@ Var FailurePath
 Var FailureDetail
 Var DesktopCreated
 Var MenuCreated
+Var DesktopBackup
+Var MenuBackup
 Var LauncherCreated
 Var UninstallerCreated
 Var RegistryChanged
@@ -86,7 +88,19 @@ Function SetInstallScope
   ${EndIf}
   ReadRegStr $PreviousDir SHCTX "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $PreviousDir != ""
-    StrCpy $INSTDIR "$PreviousDir"
+    System::Call 'kernel32::GetFileAttributesW(w "$PreviousDir\LeafCheck.exe") i.r0 ?e'
+    Pop $1
+    ; Only a missing file/path makes the record stale. Keep it if the
+    ; old location cannot be checked because of an access or drive error.
+    ${If} $0 == -1
+    ${AndIf} $1 == 2
+      StrCpy $PreviousDir ""
+    ${ElseIf} $0 == -1
+    ${AndIf} $1 == 3
+      StrCpy $PreviousDir ""
+    ${Else}
+      StrCpy $INSTDIR "$PreviousDir"
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
@@ -192,6 +206,42 @@ FunctionEnd
   StrCmp $0 0 InstallFailed
 !macroend
 
+!macro InstallShortcut Folder Changed Backup
+  StrCpy $FailurePath "${Folder}\LeafCheck.lnk"
+  ${If} $PreviousDir == ""
+  ${OrIfNot} ${FileExists} "$FailurePath"
+    ${If} ${FileExists} "$FailurePath"
+      ; Back up the old shortcut next to itself so moving it works even
+      ; with the app and Desktop on different drives.
+      System::Call 'kernel32::GetFileAttributesW(w "$FailurePath") i.r0'
+      IntOp $0 $0 & 0x10
+      StrCmp $0 0 +2
+      Goto InstallFailed
+      GetTempFileName ${Backup} "${Folder}"
+      IfErrors InstallFailed
+      System::Call 'kernel32::MoveFileExW(w "$FailurePath", w "${Backup}", i 9) i.r0'
+      ${If} $0 == 0
+        Delete "${Backup}"
+        StrCpy ${Backup} ""
+        Goto InstallFailed
+      ${EndIf}
+    ${EndIf}
+    StrCpy ${Changed} "yes"
+    CreateShortCut "$FailurePath" "$INSTDIR\LeafCheck.exe"
+    IfErrors InstallFailed
+  ${EndIf}
+!macroend
+
+!macro RestoreShortcut Folder Changed Backup
+  ${If} ${Changed} == "yes"
+    ${If} ${Backup} == ""
+      Delete "${Folder}\LeafCheck.lnk"
+    ${Else}
+      System::Call 'kernel32::MoveFileExW(w "${Backup}", w "${Folder}\LeafCheck.lnk", i 9) i.r0'
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 Function ReadCurrentPayload
   StrCpy $PreviousPayload "$INSTDIR"
   ClearErrors
@@ -267,21 +317,11 @@ new_payload:
   StrCpy $FailurePath "$INSTDIR"
   SetOutPath "$INSTDIR"
   IfErrors InstallFailed
-  StrCpy $FailurePath "$DESKTOP\LeafCheck.lnk"
-  IfFileExists "$FailurePath" desktop_exists
-    StrCpy $DesktopCreated "yes"
-    CreateShortCut "$FailurePath" "$INSTDIR\LeafCheck.exe"
-    IfErrors InstallFailed
-desktop_exists:
+  !insertmacro InstallShortcut "$DESKTOP" $DesktopCreated $DesktopBackup
   StrCpy $FailurePath "$SMPROGRAMS\LeafCheck"
   CreateDirectory "$FailurePath"
   IfErrors InstallFailed
-  StrCpy $FailurePath "$SMPROGRAMS\LeafCheck\LeafCheck.lnk"
-  IfFileExists "$FailurePath" menu_exists
-    StrCpy $MenuCreated "yes"
-    CreateShortCut "$FailurePath" "$INSTDIR\LeafCheck.exe"
-    IfErrors InstallFailed
-menu_exists:
+  !insertmacro InstallShortcut "$SMPROGRAMS\LeafCheck" $MenuCreated $MenuBackup
 
   StrCpy $FailurePath "Windows 설치된 앱 목록 (LeafCheck)"
   StrCpy $RegistryChanged "yes"
@@ -297,6 +337,12 @@ menu_exists:
 
   ; Atomically switch the stable desktop shortcut to the fully staged runtime.
   !insertmacro MoveToRoot ".leafcheck-current"
+  ${If} $DesktopBackup != ""
+    Delete "$DesktopBackup"
+  ${EndIf}
+  ${If} $MenuBackup != ""
+    Delete "$MenuBackup"
+  ${EndIf}
   ${If} $PreviousDir != ""
     StrCpy $Payload "$PreviousPayload"
     Call RemoveOldPayload
@@ -306,11 +352,9 @@ menu_exists:
 
 InstallFailed:
   SetOutPath "$TEMP"
-  ${If} $DesktopCreated == "yes"
-    Delete "$DESKTOP\LeafCheck.lnk"
-  ${EndIf}
+  !insertmacro RestoreShortcut "$DESKTOP" $DesktopCreated $DesktopBackup
+  !insertmacro RestoreShortcut "$SMPROGRAMS\LeafCheck" $MenuCreated $MenuBackup
   ${If} $MenuCreated == "yes"
-    Delete "$SMPROGRAMS\LeafCheck\LeafCheck.lnk"
     RMDir "$SMPROGRAMS\LeafCheck"
   ${EndIf}
   ${If} $RegistryChanged == "yes"
