@@ -114,17 +114,40 @@ def make_windows_resources(work, go):
     )
 
 
-def write_uninstall_inventory(work, bundle):
-    files = []
+def write_install_inventory(work, bundle):
+    def quote(path):
+        return path.replace("$", "$$").replace('"', '$\\"')
+
+    install = []
+    deletes = []
     directories = []
-    for path in sorted(bundle.rglob("*"), key=lambda path: (-len(path.parts), path)):
-        relative = str(path.relative_to(bundle).as_posix()).replace("/", "\\")
-        relative = relative.replace("$", "$$").replace('"', '$\\"')
-        if path.is_file():
-            files.append(f'Delete "$INSTDIR\\{relative}"')
-        elif path.is_dir():
-            directories.append(f'RMDir "$INSTDIR\\{relative}"')
-    (work / "uninstall-files.nsh").write_text("\n".join(files) + "\n", encoding="utf-8")
+    longest = 0
+    folders = sorted(path for path in bundle.rglob("*") if path.is_dir())
+    for directory in [bundle, *folders]:
+        relative_dir = directory.relative_to(bundle)
+        target = quote(str(relative_dir).replace("/", "\\"))
+        destination = "$Payload" if directory == bundle else f"$Payload\\{target}"
+        files = sorted(path for path in directory.iterdir() if path.is_file())
+        if not files:
+            continue
+        install.extend((f'StrCpy $FailurePath "{destination}"', f'SetOutPath "{destination}"', "IfErrors InstallFailed"))
+        for path in files:
+            relative = path.relative_to(bundle)
+            longest = max(longest, len(relative.as_posix().encode("utf-16-le")) // 2)
+            install.extend((
+                f'StrCpy $FailurePath "$OUTDIR\\{quote(path.name)}"',
+                f'File "{quote(path.relative_to(work).as_posix())}"',
+                "IfErrors InstallFailed",
+            ))
+            if relative.as_posix() != "LeafCheck.exe":
+                target_file = quote(relative.as_posix().replace("/", "\\"))
+                deletes.append(f'Delete "$Payload\\{target_file}"')
+    for path in sorted(folders, key=lambda path: (-len(path.parts), path)):
+        relative = quote(path.relative_to(bundle).as_posix().replace("/", "\\"))
+        directories.append(f'RMDir "$Payload\\{relative}"')
+    (work / "install-files.nsh").write_text("\n".join(install) + "\n", encoding="utf-8")
+    (work / "install-info.nsh").write_text(f"!define PAYLOAD_MAX_PATH {longest}\n", encoding="ascii")
+    (work / "uninstall-files.nsh").write_text("\n".join(deletes) + "\n", encoding="utf-8")
     (work / "uninstall-dirs.nsh").write_text("\n".join(directories) + "\n", encoding="utf-8")
 
 
@@ -161,7 +184,7 @@ def build(models, output, go, makensis):
             cwd=work, env=env, check=True,
         )
         shutil.copy2(HERE / "installer.nsi", work)
-        write_uninstall_inventory(work, bundle)
+        write_install_inventory(work, bundle)
         subprocess.run([makensis, "-V3", "installer.nsi"], cwd=work, check=True)
         (work / "LeafCheck-Setup.exe").replace(output)
     print(f"Created {output}")

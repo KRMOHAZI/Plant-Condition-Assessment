@@ -15,5 +15,6 @@ The license texts are included under licenses. Source is available at:
 https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
 https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.8.3
 
-With the app closed, replacement DLLs can be installed in
-runtime/Lib/site-packages/PySide6 or shiboken6 under the installation path.
+With the app closed, read .leafcheck-current in the installation directory
+to identify the active app subfolder. Replace DLLs in that subfolder under
+runtime/Lib/site-packages/PySide6 or shiboken6.

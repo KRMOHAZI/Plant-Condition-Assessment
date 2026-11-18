@@ -7,7 +7,8 @@ Target amd64-unicode
 !include "nsDialogs.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafCheck"
-!define APP_VERSION "1.0.1"
+!define APP_VERSION "1.0.2"
+!include "install-info.nsh"
 Name "LeafCheck"
 OutFile "LeafCheck-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LeafCheck"
@@ -26,6 +27,18 @@ Var Relaunched
 Var CurrentChoice
 Var AllChoice
 Var PreviousDir
+Var PreviousVersion
+Var PreviousPayload
+Var Payload
+Var PayloadName
+Var PayloadOwned
+Var FailurePath
+Var FailureDetail
+Var DesktopCreated
+Var MenuCreated
+Var LauncherCreated
+Var UninstallerCreated
+Var RegistryChanged
 
 !define MUI_ICON "leafcheck.ico"
 !define MUI_UNICON "leafcheck.ico"
@@ -161,16 +174,117 @@ FunctionEnd
   ${Loop}
 !macroend
 
+!macro LockSetup
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\LeafCheck.Setup") p.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+  ${OrIf} $1 == 183
+    MessageBox MB_ICONEXCLAMATION "다른 LeafCheck 설치 또는 제거가 진행 중입니다. 완료된 뒤 다시 실행하세요." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  ; Keep the handle until this installer process exits.
+!macroend
+
+!macro MoveToRoot File
+  StrCpy $FailurePath "$INSTDIR\${File}"
+  System::Call 'kernel32::MoveFileExW(w "$Payload\${File}", w "$FailurePath", i 9) i.r0'
+  StrCmp $0 0 InstallFailed
+!macroend
+
+Function ReadCurrentPayload
+  StrCpy $PreviousPayload "$INSTDIR"
+  ClearErrors
+  FileOpen $0 "$INSTDIR\.leafcheck-current" r
+  IfErrors read_done
+  FileRead $0 $1
+  FileClose $0
+  StrCpy $2 $1 4
+  StrCmp $2 "app-" 0 read_done
+  System::Call 'shlwapi::PathIsFileSpecW(w r1) i.r0'
+  StrCmp $0 0 read_done
+  IfFileExists "$INSTDIR\$1\.leafcheck-payload" 0 read_done
+  StrCpy $PreviousPayload "$INSTDIR\$1"
+read_done:
+FunctionEnd
+
 Section "LeafCheck"
+  !insertmacro LockSetup
   Call DirectoryLeave
   !insertmacro EnsureAppClosed
+  Call ReadCurrentPayload
+  ReadRegStr $PreviousVersion SHCTX "${UNINSTALL_KEY}" "DisplayVersion"
+
+  StrCpy $FailureDetail "선택한 경로에 쓸 수 없습니다. 사용 중인 파일을 닫거나 쓰기 권한을 확인하세요."
+  StrCpy $FailurePath "$INSTDIR"
+  ClearErrors
+  CreateDirectory "$INSTDIR"
+  IfErrors InstallFailed
+new_payload:
+  GetTempFileName $0 "$INSTDIR"
+  IfErrors InstallFailed
+  ${GetBaseName} "$0" $PayloadName
+  StrCpy $PayloadName "app-$PayloadName"
+  Delete "$0"
+  ClearErrors
+  IfFileExists "$INSTDIR\$PayloadName" new_payload
+  StrCpy $Payload "$INSTDIR\$PayloadName"
+  StrCpy $FailurePath "$Payload"
+  System::Call 'kernel32::CreateDirectoryW(w "$Payload", p 0) i.r0'
+  StrCmp $0 0 InstallFailed
+  StrCpy $PayloadOwned "yes"
+  StrLen $0 $Payload
+  IntOp $0 $0 + ${PAYLOAD_MAX_PATH}
+  ${If} $0 >= 259
+    StrCpy $FailureDetail "설치 폴더 경로가 너무 깁니다. 더 짧은 위치에 다시 설치하세요."
+    Goto InstallFailed
+  ${EndIf}
+
+  SetOverwrite try
+  !include "install-files.nsh"
+
+  StrCpy $FailurePath "$Payload\.leafcheck-payload"
+  FileOpen $0 "$FailurePath" w
+  IfErrors InstallFailed
+  FileWrite $0 "${APP_VERSION}"
+  FileClose $0
+  IfErrors InstallFailed
+  StrCpy $FailurePath "$Payload\.leafcheck-current"
+  FileOpen $0 "$FailurePath" w
+  IfErrors InstallFailed
+  FileWrite $0 "$PayloadName"
+  FileClose $0
+  IfErrors InstallFailed
+  StrCpy $FailurePath "$Payload\Uninstall.exe"
+  WriteUninstaller "$FailurePath"
+  IfErrors InstallFailed
+
+  !insertmacro MoveToRoot "LeafCheck.exe"
+  StrCpy $LauncherCreated "yes"
+  !insertmacro MoveToRoot "Uninstall.exe"
+  StrCpy $UninstallerCreated "yes"
+
+  StrCpy $FailurePath "$INSTDIR"
   SetOutPath "$INSTDIR"
-  SetOverwrite on
-  File /r "LeafCheck\*"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateDirectory "$SMPROGRAMS\LeafCheck"
-  CreateShortCut "$DESKTOP\LeafCheck.lnk" "$INSTDIR\LeafCheck.exe"
-  CreateShortCut "$SMPROGRAMS\LeafCheck\LeafCheck.lnk" "$INSTDIR\LeafCheck.exe"
+  IfErrors InstallFailed
+  StrCpy $FailurePath "$DESKTOP\LeafCheck.lnk"
+  IfFileExists "$FailurePath" desktop_exists
+    StrCpy $DesktopCreated "yes"
+    CreateShortCut "$FailurePath" "$INSTDIR\LeafCheck.exe"
+    IfErrors InstallFailed
+desktop_exists:
+  StrCpy $FailurePath "$SMPROGRAMS\LeafCheck"
+  CreateDirectory "$FailurePath"
+  IfErrors InstallFailed
+  StrCpy $FailurePath "$SMPROGRAMS\LeafCheck\LeafCheck.lnk"
+  IfFileExists "$FailurePath" menu_exists
+    StrCpy $MenuCreated "yes"
+    CreateShortCut "$FailurePath" "$INSTDIR\LeafCheck.exe"
+    IfErrors InstallFailed
+menu_exists:
+
+  StrCpy $FailurePath "Windows 설치된 앱 목록 (LeafCheck)"
+  StrCpy $RegistryChanged "yes"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "LeafCheck"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\LeafCheck.exe"
@@ -179,7 +293,62 @@ Section "LeafCheck"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoRepair" 1
+  IfErrors InstallFailed
+
+  ; Atomically switch the stable desktop shortcut to the fully staged runtime.
+  !insertmacro MoveToRoot ".leafcheck-current"
+  ${If} $PreviousDir != ""
+    StrCpy $Payload "$PreviousPayload"
+    Call RemoveOldPayload
+    ClearErrors
+  ${EndIf}
+  Goto InstallDone
+
+InstallFailed:
+  SetOutPath "$TEMP"
+  ${If} $DesktopCreated == "yes"
+    Delete "$DESKTOP\LeafCheck.lnk"
+  ${EndIf}
+  ${If} $MenuCreated == "yes"
+    Delete "$SMPROGRAMS\LeafCheck\LeafCheck.lnk"
+    RMDir "$SMPROGRAMS\LeafCheck"
+  ${EndIf}
+  ${If} $RegistryChanged == "yes"
+    ${If} $PreviousDir == ""
+      DeleteRegKey SHCTX "${UNINSTALL_KEY}"
+    ${Else}
+      WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "$PreviousVersion"
+    ${EndIf}
+  ${EndIf}
+  ${If} $PayloadOwned == "yes"
+    RMDir /r "$Payload"
+  ${EndIf}
+  ${If} $PreviousDir == ""
+    ${If} $LauncherCreated == "yes"
+      Delete "$INSTDIR\LeafCheck.exe"
+    ${EndIf}
+    ${If} $UninstallerCreated == "yes"
+      Delete "$INSTDIR\Uninstall.exe"
+    ${EndIf}
+    RMDir "$INSTDIR"
+  ${EndIf}
+  MessageBox MB_ICONSTOP "LeafCheck 설치를 완료하지 못했습니다.$\r$\n$\r$\n$FailureDetail$\r$\n$\r$\n$FailurePath" /SD IDOK
+  SetErrorLevel 1
+  Abort
+InstallDone:
 SectionEnd
+
+Function RemoveOldPayload
+  ClearErrors
+  !include "uninstall-files.nsh"
+  IfErrors old_done
+  !include "uninstall-dirs.nsh"
+  ${If} $Payload != $INSTDIR
+    Delete "$Payload\.leafcheck-payload"
+    RMDir "$Payload"
+  ${EndIf}
+old_done:
+FunctionEnd
 
 Function un.onInit
   SetRegView 64
@@ -211,18 +380,53 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  !insertmacro LockSetup
   !insertmacro EnsureAppClosed
   SetOutPath "$TEMP"
+
+  FindFirst $3 $4 "$INSTDIR\app-*"
+  ${While} $4 != ""
+    StrCpy $Payload "$INSTDIR\$4"
+    ${If} ${FileExists} "$Payload\.leafcheck-payload"
+      Call un.RemovePayload
+      IfErrors UninstallFailed
+    ${EndIf}
+    FindNext $3 $4
+  ${EndWhile}
+  FindClose $3
+  StrCpy $Payload "$INSTDIR"
+  Call un.RemovePayload
+  IfErrors UninstallFailed
+
   ClearErrors
-  !include "uninstall-files.nsh"
-  IfErrors 0 +3
-    MessageBox MB_ICONSTOP "일부 설치 파일을 제거하지 못했습니다. 사용 중인 파일을 닫고 다시 시도하세요." /SD IDOK
-    Abort
-  !include "uninstall-dirs.nsh"
+  Delete "$INSTDIR\LeafCheck.exe"
+  Delete "$INSTDIR\.leafcheck-current"
+  IfErrors UninstallFailed
   Delete "$DESKTOP\LeafCheck.lnk"
   Delete "$SMPROGRAMS\LeafCheck\LeafCheck.lnk"
   RMDir "$SMPROGRAMS\LeafCheck"
   DeleteRegKey SHCTX "${UNINSTALL_KEY}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
+  Goto UninstallDone
+UninstallFailed:
+  FindClose $3
+  MessageBox MB_ICONSTOP "일부 설치 파일을 제거하지 못했습니다. 사용 중인 파일을 닫고 다시 시도하세요." /SD IDOK
+  SetErrorLevel 1
+  Abort
+UninstallDone:
 SectionEnd
+
+Function un.RemovePayload
+  ClearErrors
+  !include "uninstall-files.nsh"
+  IfErrors remove_done
+  !include "uninstall-dirs.nsh"
+  ${If} $Payload != $INSTDIR
+    Delete "$Payload\.leafcheck-payload"
+    RMDir "$Payload"
+  ${EndIf}
+  ; A directory may contain files that did not come from the installer.
+  ClearErrors
+remove_done:
+FunctionEnd

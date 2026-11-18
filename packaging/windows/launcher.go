@@ -124,6 +124,29 @@ func openLog() *os.File {
 	return log
 }
 
+func payloadHome(root string) (string, error) {
+	name, err := os.ReadFile(filepath.Join(root, ".leafcheck-current"))
+	if os.IsNotExist(err) {
+		return root, nil // Existing installations place the runtime beside the launcher.
+	}
+	if err != nil {
+		return "", err
+	}
+	value := strings.TrimSpace(string(name))
+	suffix, valid := strings.CutPrefix(value, "app-")
+	if !valid || len(suffix) == 0 || len(suffix) > 32 {
+		return "", fmt.Errorf("설치 파일 위치 정보가 손상되었습니다. LeafCheck를 다시 설치해 주세요.")
+	}
+	for _, character := range suffix {
+		if (character < '0' || character > '9') &&
+			(character < 'a' || character > 'z') &&
+			(character < 'A' || character > 'Z') {
+			return "", fmt.Errorf("설치 파일 위치 정보가 손상되었습니다. LeafCheck를 다시 설치해 주세요.")
+		}
+	}
+	return filepath.Join(root, value), nil
+}
+
 func launch() error {
 	executable, err := os.Executable()
 	if err != nil {
@@ -168,7 +191,10 @@ func launch() error {
 		}
 	}()
 
-	root := filepath.Dir(executable)
+	root, err := payloadHome(filepath.Dir(executable))
+	if err != nil {
+		return failure(err)
+	}
 	python := filepath.Join(root, "runtime", "pythonw.exe")
 	plugins := filepath.Join(root, "runtime", "Lib", "site-packages", "PySide6", "plugins")
 	cmd := exec.Command(python, "-I", "-B", "-u", filepath.Join(root, "desktop.py"))
