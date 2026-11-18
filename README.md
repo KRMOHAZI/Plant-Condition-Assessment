@@ -10,7 +10,13 @@
 
 Windows 10/11 x64에서는 **LeafCheck-Setup.exe**를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
-설치가 끝나면 **바탕화면**이나 **시작 메뉴**에서 LeafCheck를 여세요. 전용 앱 창에서 사진을 열거나 끌어다 놓고 **잎 사진 분석**을 누르면 됩니다. 제거하려면 **설정 → 앱 → 설치된 앱 → LeafCheck → 제거**를 선택하세요.
+설치가 끝나면 **바탕화면**이나 **시작 메뉴**에서 LeafCheck를 여세요. 사진을 열거나 끌어다 놓고 **참고 사진 찾고 비교하기**를 누르세요. 제거하려면 **설정 → 앱 → 설치된 앱 → LeafCheck → 제거**를 선택하세요.
+
+Windows 앱은 사전 학습된 가중치 없이 시작합니다. 첫 비교 시 공개 PlantVillage 사진 456장(14개 작물, 38개 범주)을 받습니다. 잎의 색·질감·윤곽 특징으로 분류기를 맞추고, 후보마다 비슷한 사진과 원본 링크를 보여 줍니다. 체크를 끄면 내가 저장한 사진만 사용합니다. **정답 확인·정정**에서 확인한 식물과 상태를 저장하면 다음 비교에 추가 사례로 쓰입니다. 확인하지 않은 후보는 정답으로 저장되지 않습니다.
+
+유사도는 식물이나 병해가 맞을 확률과 별개입니다. 하단의 일치 건수는 사용자가 나중에 확인한 첫 후보에 한해 계산합니다. 입력한 사진은 서버에 보내지 않으며 확인한 정답·축소 사진과 공개 사진 캐시는 `%LOCALAPPDATA%\LeafCheck\reference-library-v1.sqlite3`에 보관됩니다.
+
+분리된 PlantVillage 테스트 사진 342장에서 공개 사진만 사용했을 때 212장(62.0%)을 맞혔고, 별도 검증 세트의 정답 사진 114장을 추가했을 때 216장(63.2%)을 맞혔습니다. 실제 사용 성능은 사진 조건과 추가한 정답의 품질에 따라 달라집니다.
 
 앱을 열면 시작 창이 나타납니다. 본 창이 45초 안에 열리지 않으면 시작을 중단하고 실행 기록 위치를 안내합니다. 실행 기록의 기본 경로는 `%LOCALAPPDATA%\LeafCheck\Logs\startup.log`입니다. 이전 버전이 창 없이 실행 중이라면 작업 관리자에서 **LeafCheck**를 종료한 뒤 최신 설치 파일을 실행하세요.
 
@@ -18,14 +24,14 @@ Windows 10/11 x64에서는 **LeafCheck-Setup.exe**를 더블클릭하고 설치 
 
 이전에 설치 파일을 직접 삭제해 실행 파일이 사라진 경우, 설치 마법사에서 새 위치를 선택할 수 있습니다. 설치를 완료하면 바탕화면과 시작 메뉴의 기존 LeafCheck 바로가기도 새 위치를 가리킵니다.
 
-설치 프로그램을 다시 만들려면 Go 1.23 이상, NSIS 3.11 이상과 학습 환경을 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 다른 학습 결과를 묶으려면 `--models`로 CNN 및 MobileNetV2 산출물 폴더를 지정하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
+설치 프로그램을 다시 만들려면 Go 1.23 이상, NSIS 3.11 이상과 Python 3.11 이상 및 Pillow를 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
 
 ```bash
-python -m pip install onnx==1.20.1
-python packaging/windows/build.py --models artifacts/multiplant
+python -m pip install Pillow
+python packaging/windows/build.py
 ```
 
-출력은 `dist/LeafCheck-Setup.exe`입니다. Windows 앱은 학습된 PyTorch 모델을 ONNX로 변환해 사용합니다.
+출력은 `dist/LeafCheck-Setup.exe`입니다. 아래 CNN 및 MobileNetV2 학습 절차는 Streamlit에서 모델을 비교하는 실험에 사용합니다.
 
 ### 개발 환경 설치
 

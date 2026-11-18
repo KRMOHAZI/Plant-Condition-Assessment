@@ -118,14 +118,16 @@ def write_install_inventory(work, bundle):
     def quote(path):
         return path.replace("$", "$$").replace('"', '$\\"')
 
+    def windows_path(path):
+        return quote(path.replace("/", "\\"))
+
     install = []
-    deletes = []
-    directories = []
+    installed_files = set()
     longest = 0
     folders = sorted(path for path in bundle.rglob("*") if path.is_dir())
     for directory in [bundle, *folders]:
         relative_dir = directory.relative_to(bundle)
-        target = quote(str(relative_dir).replace("/", "\\"))
+        target = windows_path(relative_dir.as_posix())
         destination = "$Payload" if directory == bundle else f"$Payload\\{target}"
         files = sorted(path for path in directory.iterdir() if path.is_file())
         if not files:
@@ -140,35 +142,34 @@ def write_install_inventory(work, bundle):
                 "IfErrors InstallFailed",
             ))
             if relative.as_posix() != "LeafCheck.exe":
-                target_file = quote(relative.as_posix().replace("/", "\\"))
-                deletes.append(f'Delete "$Payload\\{target_file}"')
-    for path in sorted(folders, key=lambda path: (-len(path.parts), path)):
-        relative = quote(path.relative_to(bundle).as_posix().replace("/", "\\"))
-        directories.append(f'RMDir "$Payload\\{relative}"')
+                installed_files.add(relative.as_posix())
+    installed_files.update((HERE / "legacy-runtime.txt").read_text(encoding="utf-8").splitlines())
+    dirs = {parent.as_posix() for filename in installed_files for parent in Path(filename).parents
+            if parent != Path(".")}
+    deletes = [f'Delete "$Payload\\{windows_path(filename)}"'
+               for filename in sorted(installed_files)]
+    directories = [f'RMDir "$Payload\\{windows_path(directory)}"'
+                   for directory in sorted(dirs, key=lambda directory: (-directory.count("/"), directory))]
     (work / "install-files.nsh").write_text("\n".join(install) + "\n", encoding="utf-8")
     (work / "install-info.nsh").write_text(f"!define PAYLOAD_MAX_PATH {longest}\n", encoding="ascii")
     (work / "uninstall-files.nsh").write_text("\n".join(deletes) + "\n", encoding="utf-8")
     (work / "uninstall-dirs.nsh").write_text("\n".join(directories) + "\n", encoding="utf-8")
 
 
-def build(models, output, go, makensis):
-    sys.path.insert(0, str(ROOT))
-    from export_models import export
-
+def build(output, go, makensis):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory)
         bundle = work / "LeafCheck"
         runtime = bundle / "runtime"
         runtime.mkdir(parents=True)
-        export(models, bundle / "artifacts")
         install_python(runtime, work)
         install_packages(runtime, work)
 
         shutil.copy2(HERE / "desktop.py", bundle)
         sources = bundle / "leafcheck"
         sources.mkdir()
-        for filename in ("__init__.py", "diseases.py", "images.py", "onnx_predictor.py"):
+        for filename in ("__init__.py", "diseases.py", "images.py", "comparison.py", "reference_examples.tsv"):
             shutil.copy2(ROOT / "leafcheck" / filename, sources)
         shutil.copy2(HERE / "USAGE.txt", bundle)
         shutil.copytree(HERE / "licenses", bundle / "licenses")
@@ -192,9 +193,8 @@ def build(models, output, go, makensis):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", type=Path, default=ROOT / "artifacts/multiplant")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/LeafCheck-Setup.exe")
     parser.add_argument("--go", default="go", help="Path to the Go compiler")
     parser.add_argument("--makensis", default="makensis", help="Path to the NSIS compiler")
     args = parser.parse_args()
-    build(args.models.resolve(), args.output.resolve(), args.go, args.makensis)
+    build(args.output.resolve(), args.go, args.makensis)

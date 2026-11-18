@@ -202,7 +202,8 @@ func launch() error {
 	cmd.Env = append(os.Environ(),
 		"QT_PLUGIN_PATH="+plugins,
 		"QT_QPA_PLATFORM_PLUGIN_PATH="+filepath.Join(plugins, "platforms"),
-		"QT_QPA_PLATFORM=windows")
+		"QT_QPA_PLATFORM=windows",
+		"OPENBLAS_NUM_THREADS=2")
 	// pythonw.exe uses the GUI subsystem. STARTF_USESHOWWINDOW with SW_HIDE
 	// can override Qt's first attempt to show its main window on Windows.
 	cmd.Stdout, cmd.Stderr = output, output

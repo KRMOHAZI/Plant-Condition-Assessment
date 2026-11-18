@@ -1,22 +1,23 @@
 """Native LeafCheck window for the packaged Windows app."""
 
-import json
+import os
 import sys
 import traceback
+from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
-    QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from leafcheck import MODEL_NAMES
-from leafcheck.diseases import TOMATO_DISEASES, display_name, health_status
+from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
 
-ARTIFACTS = Path(__file__).resolve().parent / "artifacts"
+DATA_DIRECTORY = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "LeafCheck"
 IMAGE_FILTER = "잎 사진 (*.jpg *.jpeg *.png *.webp)"
 STYLE = """
 QMainWindow, QWidget#surface { background: #edf2ed; }
@@ -43,16 +44,9 @@ QPushButton#primary:hover { background: #174e39; }
 QPushButton:disabled, QPushButton#primary:disabled {
     background: #e4ece5; color: #587064; border-color: #d0ddd2;
 }
-QProgressBar {
-    min-height: 6px; max-height: 6px; background: #e3ede5; border: 0; border-radius: 3px;
-}
-QProgressBar::chunk { background: #3c805f; border-radius: 3px; }
-QTabWidget::pane { border: 0; }
-QTabBar::tab {
-    padding: 8px 16px; background: #e2ebe3; color: #456756; margin-right: 4px;
-    border-top-left-radius: 7px; border-top-right-radius: 7px;
-}
-QTabBar::tab:selected { background: #ffffff; color: #204d3b; font-weight: bold; }
+QScrollArea { border: 0; background: #ffffff; }
+QWidget#result_content { background: #ffffff; }
+QFrame#evidence { background: #f1f6f1; border-radius: 7px; }
 """
 
 
@@ -151,49 +145,103 @@ class Preview(QLabel):
 class Analysis(QThread):
     completed = Signal(object)
     failed = Signal()
+    fetching = Signal(int, int)
 
-    def __init__(self, predict, model, image, parent):
+    def __init__(self, library, image, use_public, parent):
         super().__init__(parent)
-        self.predict = predict
-        self.model = model
+        self.library = library
         self.image = image
+        self.use_public = use_public
 
     def run(self):
         try:
-            scores = self.predict(self.model, self.image)
-        except (OSError, RuntimeError, ValueError, KeyError, ImportError):
+            result = self.library.compare(self.image, self.use_public, self.fetching.emit,
+                                          self.isInterruptionRequested)
+        except Exception:
             traceback.print_exc()
             self.failed.emit()
         else:
-            self.completed.emit(scores)
+            self.completed.emit(result)
+
+
+class FeedbackDialog(QDialog):
+    def __init__(self, labels, initial, parent):
+        super().__init__(parent)
+        self.labels = labels
+        self.setWindowTitle("정답 확인·정정")
+        self.setMinimumWidth(405)
+        layout = QVBoxLayout(self)
+        layout.addWidget(wrapping("식물과 잎 상태를 확인한 뒤 저장하세요. "
+                                 "목록에 없는 이름은 직접 입력할 수 있습니다.", "muted"))
+        form = QFormLayout()
+        layout.addLayout(form)
+        self.plant = QComboBox()
+        self.condition = QComboBox()
+        for combo in (self.plant, self.condition):
+            combo.setEditable(True)
+            combo.lineEdit().setMaxLength(80)
+        plants = {label_parts(item)[0] for item in labels} - {None}
+        for item in sorted(plants, key=plant_name):
+            self.plant.addItem(plant_name(item), item)
+        form.addRow("식물", self.plant)
+        form.addRow("잎 상태", self.condition)
+        self.plant.currentTextChanged.connect(self.update_conditions)
+        suggested, condition = label_parts(initial or "")
+        self.plant.setCurrentIndex(self.plant.findData(suggested))
+        self.update_conditions()
+        index = self.condition.findData(condition)
+        if index >= 0:
+            self.condition.setCurrentIndex(index)
+        else:
+            self.condition.setEditText("")
+        buttons = QDialogButtonBox()
+        buttons.addButton("정답 저장", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton("취소", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    @staticmethod
+    def value(combo):
+        entered = combo.currentText().strip()
+        index = combo.findText(entered)
+        if index >= 0:
+            return combo.itemData(index)
+        return "_".join(entered.replace("_", " ").split())
+
+    def update_conditions(self):
+        plant = self.value(self.plant)
+        self.condition.clear()
+        self.condition.addItem("정상", "healthy")
+        for item in self.labels:
+            key, state = label_parts(item)
+            if key == plant and state != "healthy":
+                self.condition.addItem(condition_name(item), state)
+        self.condition.setEditText("")
+
+    def accept(self):
+        plant, condition = self.value(self.plant), self.value(self.condition)
+        if not plant or not condition:
+            QMessageBox.information(self, "LeafCheck", "식물 이름과 잎 상태를 모두 입력하세요.")
+            return
+        self.result_label = f"{plant}___{condition}"
+        super().accept()
 
 
 class LeafCheck(QMainWindow):
-    def __init__(self, artifacts=ARTIFACTS):
+    def __init__(self, database=DATA_DIRECTORY / "reference-library-v1.sqlite3"):
         super().__init__()
-        self.artifacts = artifacts
-        self.models = {
-            key: artifacts / key / "model.onnx" for key in MODEL_NAMES
-            if (artifacts / key / "model.onnx").is_file()
-        }
-        self.reports = {}
-        for key in self.models:
-            try:
-                self.reports[key] = json.loads((artifacts / key / "metrics.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-        self.predictors = {}
-        self.predictor_type = None
+        self.database = database
+        self.library = None
         self.image = None
+        self.result = None
         self.last_folder = str(Path.home())
         self.worker = None
         self.close_when_finished = False
-        self.reference = None
-
         self.setWindowTitle("LeafCheck · 식물 잎 건강 분석")
         self.setWindowIcon(window_icon())
         self.setMinimumSize(780, 620)
-        self.resize(940, 730)
+        self.resize(940, 746)
 
         root = QWidget(objectName="surface")
         self.setCentralWidget(root)
@@ -202,127 +250,88 @@ class LeafCheck(QMainWindow):
         layout.setSpacing(12)
         header, header_layout = panel("header")
         header_layout.addWidget(label("LeafCheck", "title"))
-        header_layout.addWidget(label("잎 사진으로 식물의 종류와 건강 상태를 확인하세요.", "intro"))
+        header_layout.addWidget(label("잎 사진을 참고 자료와 비교하고, 확인한 정답을 저장하세요.", "intro"))
         layout.addWidget(header)
-        tabs = QTabWidget()
-        layout.addWidget(tabs, 1)
-        tabs.addTab(self.analysis_tab(), "사진 분석")
-        tabs.addTab(self.performance_tab(), "모델 성능")
-        layout.addWidget(wrapping("학습에 포함된 범주를 예측합니다. 실제 병해 판단에 참고용으로 사용하세요.", "muted"))
-
-    def analysis_tab(self):
-        tab = QWidget(objectName="surface")
-        content = QHBoxLayout(tab)
-        content.setContentsMargins(0, 8, 0, 0)
+        content = QHBoxLayout()
         content.setSpacing(12)
+        layout.addLayout(content, 1)
+        content.addWidget(self.photo_panel(), 1)
+        content.addWidget(self.result_panel(), 1)
+        self.statistics = wrapping("정답을 저장하면 다음 사진을 비교할 때 참고합니다.", "muted")
+        layout.addWidget(self.statistics)
 
-        upload, left = panel()
-        left.addWidget(label("잎 사진", "heading"))
+    def photo_panel(self):
+        card, layout = panel()
+        layout.addWidget(label("잎 사진", "heading"))
         self.preview = Preview()
         self.preview.photo_dropped.connect(self.open_photo)
-        left.addWidget(self.preview, 1)
+        layout.addWidget(self.preview, 1)
         self.filename = wrapping("JPG, PNG, WEBP · 잎 한 장이 선명한 사진을 선택하세요.", "muted")
-        left.addWidget(self.filename)
+        layout.addWidget(self.filename)
         self.open_button = QPushButton("사진 열기…")
         self.open_button.setShortcut(QKeySequence.StandardKey.Open)
         self.open_button.clicked.connect(self.choose_photo)
-        left.addWidget(self.open_button)
-        controls = QHBoxLayout()
-        model_label = label("분석 모델")
-        controls.addWidget(model_label)
-        self.model = QComboBox()
-        self.model.setAccessibleName("분석 모델")
-        for key in self.models:
-            self.model.addItem(MODEL_NAMES[key], key)
-        if self.models:
-            preferred = max(self.models, key=lambda key: self.reports.get(key, {}).get("validation_macro_f1", -1))
-            self.model.setCurrentIndex(self.model.findData(preferred))
-        model_label.setBuddy(self.model)
-        self.model.currentIndexChanged.connect(self.clear_result)
-        controls.addWidget(self.model, 1)
-        left.addLayout(controls)
-        self.analyze = QPushButton("잎 사진 분석")
+        layout.addWidget(self.open_button)
+        self.public = QCheckBox("PlantVillage 공개 사진과 비교")
+        self.public.setChecked(True)
+        layout.addWidget(self.public)
+        layout.addWidget(wrapping("처음 비교할 때 인터넷으로 참고 사진을 받습니다. 입력한 사진은 PC에서 처리합니다.", "muted"))
+        self.analyze = QPushButton("참고 사진 찾고 비교하기")
         self.analyze.setObjectName("primary")
         self.analyze.setEnabled(False)
         self.analyze.clicked.connect(self.start_analysis)
-        left.addWidget(self.analyze)
+        layout.addWidget(self.analyze)
+        return card
 
-        outcome, right = panel()
-        right.addWidget(label("분석 결과", "heading"))
-        self.message = wrapping("사진을 선택한 뒤 분석 버튼을 누르세요." if self.models
-                                else "학습된 모델을 찾을 수 없습니다.", "muted")
-        right.addWidget(self.message)
-        self.results = QWidget()
-        results = QVBoxLayout(self.results)
-        results.setContentsMargins(0, 0, 0, 0)
-        results.setSpacing(7)
-        self.category = wrapping(role="result")
-        results.addWidget(self.category)
-        self.summary = wrapping(role="muted")
-        results.addWidget(self.summary)
-        self.bars = []
-        for _ in range(5):
-            caption = wrapping()
-            bar = QProgressBar()
-            bar.setTextVisible(False)
-            bar.setRange(0, 1000)
-            results.addWidget(caption)
-            results.addWidget(bar)
-            self.bars.append((caption, bar))
-        self.details = wrapping(role="muted")
-        results.addWidget(self.details)
-        self.reference_button = QPushButton("질병 참고 자료 열기")
-        self.reference_button.clicked.connect(self.open_reference)
-        results.addWidget(self.reference_button)
-        results.addStretch(1)
-        self.results.hide()
-        right.addWidget(self.results, 1)
-        right.addStretch(1)
-        content.addWidget(upload, 1)
-        content.addWidget(outcome, 1)
-        return tab
-
-    def performance_tab(self):
-        tab = QWidget(objectName="surface")
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(0, 8, 0, 0)
-        summary, body = panel()
-        body.addWidget(label("테스트 결과", "heading"))
-        body.addWidget(wrapping("같은 테스트 세트에서 모델의 정확도와 Macro F1을 비교합니다.", "muted"))
-        if not self.reports:
-            body.addWidget(label("표시할 평가 결과가 없습니다.", "muted"))
-        for key, report in self.reports.items():
-            body.addSpacing(10)
-            grid = QGridLayout()
-            grid.addWidget(label(MODEL_NAMES[key], "heading"), 0, 0)
-            info = f"정확도 {report['test_accuracy']:.2%}   ·   Macro F1 {report['test_macro_f1']:.4f}"
-            grid.addWidget(label(info), 0, 1, 1, 2)
-            for i, (name, title) in enumerate((
-                ("learning_curves.png", "학습 곡선"), ("confusion_matrix.png", "혼동 행렬"),
-            ), 1):
-                path = self.artifacts / key / name
-                if path.is_file():
-                    button = QPushButton(title)
-                    button.clicked.connect(
-                        lambda checked=False, path=path, title=title: self.show_chart(path, title),
-                    )
-                    grid.addWidget(button, 1, i)
-            body.addLayout(grid)
-        body.addStretch(1)
-        layout.addWidget(summary)
-        return tab
-
-    def show_chart(self, path, title):
-        dialog = QDialog(self)
-        dialog.setWindowTitle(title)
-        dialog.resize(760, 600)
-        layout = QVBoxLayout(dialog)
+    def result_panel(self):
+        card, layout = panel()
+        layout.addWidget(label("비교 결과", "heading"))
+        self.message = wrapping("사진을 선택한 뒤 비교를 시작하세요.", "muted")
+        layout.addWidget(self.message)
         scroll = QScrollArea()
-        image = QLabel()
-        image.setPixmap(QPixmap(str(path)))
-        scroll.setWidget(image)
-        layout.addWidget(scroll)
-        dialog.exec()
+        scroll.setWidgetResizable(True)
+        content = QWidget(objectName="result_content")
+        scroll.setWidget(content)
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 4, 0)
+        body.setSpacing(8)
+        self.category = wrapping(role="result")
+        body.addWidget(self.category)
+        self.summary = wrapping(role="muted")
+        body.addWidget(self.summary)
+        self.matches = []
+        for _ in range(3):
+            item = QFrame(objectName="evidence")
+            row = QHBoxLayout(item)
+            row.setContentsMargins(8, 7, 8, 7)
+            image = QLabel()
+            image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            image.setFixedSize(66, 52)
+            row.addWidget(image)
+            text = QVBoxLayout()
+            caption = wrapping()
+            source = QLabel()
+            source.setOpenExternalLinks(True)
+            source.setWordWrap(True)
+            text.addWidget(caption)
+            text.addWidget(source)
+            row.addLayout(text, 1)
+            body.addWidget(item)
+            self.matches.append((item, image, caption, source))
+        self.details = wrapping(role="muted")
+        body.addWidget(self.details)
+        self.reference = QLabel()
+        self.reference.setOpenExternalLinks(True)
+        body.addWidget(self.reference)
+        body.addStretch(1)
+        layout.addWidget(scroll, 1)
+        self.feedback = QPushButton("정답 확인·정정")
+        self.feedback.setEnabled(False)
+        self.feedback.clicked.connect(self.save_feedback)
+        layout.addWidget(self.feedback)
+        layout.addWidget(wrapping("정답을 저장하면 축소 사진과 비교 정보가 이 PC에 남습니다.", "muted"))
+        self.clear_result()
+        return card
 
     def choose_photo(self):
         path, _ = QFileDialog.getOpenFileName(self, "잎 사진 열기", self.last_folder, IMAGE_FILTER)
@@ -330,122 +339,144 @@ class LeafCheck(QMainWindow):
             self.open_photo(path)
 
     def open_photo(self, path):
-        if self.worker is not None:
+        if not self.open_button.isEnabled():
             return
+        self.clear_result()
+        self.image = None
+        self.analyze.setEnabled(False)
         try:
             from PIL.Image import DecompressionBombError
             from leafcheck.images import read_image
-        except (ImportError, OSError):
+        except ImportError:
             traceback.print_exc()
-            self.show_message("사진 처리 기능을 시작할 수 없습니다. LeafCheck를 다시 설치해 주세요.", error=True)
+            self.message.setText("사진 처리 기능을 시작할 수 없습니다. LeafCheck를 다시 설치해 주세요.")
             return
         try:
             photo = read_image(path)
         except (DecompressionBombError, OSError, ValueError):
-            self.image = None
             self.preview.set_photo(None)
             self.filename.setText("JPG, PNG, WEBP 파일을 선택하세요.")
-            self.clear_result()
-            self.show_message("사진을 읽을 수 없습니다. 2,500만 픽셀 이하의 유효한 이미지인지 확인하세요.", error=True)
+            self.message.setText("사진을 읽을 수 없습니다. 유효한 이미지를 선택해 주세요.")
             return
         self.image = photo
         self.last_folder = str(Path(path).parent)
         self.preview.set_photo(image_pixmap(photo))
-        filename = Path(path).name
-        self.filename.setText(filename)
-        self.filename.setToolTip(filename)
-        self.clear_result()
-        if self.models:
-            self.show_message("사진이 준비되었습니다. 잎 사진 분석을 눌러 주세요.")
-
-    def show_message(self, text, error=False):
-        self.message.setObjectName("error" if error else "muted")
-        self.message.style().unpolish(self.message)
-        self.message.style().polish(self.message)
-        self.message.setText(text)
-        self.message.show()
+        self.filename.setText(Path(path).name)
+        self.filename.setToolTip(Path(path).name)
+        self.message.setText("사진이 준비되었습니다. 비교를 시작하세요.")
+        self.analyze.setEnabled(True)
 
     def clear_result(self):
-        self.results.hide()
-        self.show_message("사진을 선택한 뒤 분석 버튼을 누르세요." if self.models
-                          else "학습된 모델을 찾을 수 없습니다.")
-        self.analyze.setEnabled(self.image is not None and bool(self.models))
-
-    def predict(self, model, image):
-        if model not in self.predictors:
-            self.predictors[model] = self.predictor_type(self.models[model])
-        return self.predictors[model].predict(image)
+        self.result = None
+        self.category.clear()
+        self.summary.clear()
+        self.details.clear()
+        self.reference.clear()
+        for row, *_ in self.matches:
+            row.hide()
+        self.feedback.setEnabled(False)
 
     def start_analysis(self):
-        if self.worker is not None or self.image is None or not self.models:
+        if self.worker is not None or self.image is None:
             return
-        self.results.hide()
-        self.show_message("사진을 분석하고 있습니다…")
-        self.analyze.setEnabled(False)
-        self.model.setEnabled(False)
+        self.clear_result()
+        self.message.setText("참고 자료를 확인하고 있습니다…")
         self.open_button.setEnabled(False)
-        self.worker = Analysis(self.predict, self.model.currentData(), self.image, self)
-        self.worker.completed.connect(self.show_result)
-        self.worker.failed.connect(self.analysis_failed)
-        self.worker.finished.connect(self.finish_analysis)
+        self.analyze.setEnabled(False)
+        self.public.setEnabled(False)
         QTimer.singleShot(0, self.start_worker)
 
     def start_worker(self):
-        if self.predictor_type is None:
-            # Load native Python extensions on the GUI thread before handing
-            # inference to the worker thread. The window is already visible.
-            try:
-                from leafcheck.onnx_predictor import OnnxPredictor
-            except (ImportError, OSError):
-                traceback.print_exc()
-                self.analysis_failed()
-                self.finish_analysis()
-                return
-            self.predictor_type = OnnxPredictor
+        try:
+            if self.library is None:
+                from leafcheck.comparison import Library
+                self.library = Library(self.database)
+        except Exception:
+            traceback.print_exc()
+            self.analysis_failed()
+            self.finish_analysis()
+            return
+        self.worker = Analysis(self.library, self.image, self.public.isChecked(), self)
+        self.worker.completed.connect(self.show_result)
+        self.worker.failed.connect(self.analysis_failed)
+        self.worker.fetching.connect(self.show_progress)
+        self.worker.finished.connect(self.finish_analysis)
         self.worker.start()
 
+    def show_progress(self, checked, total):
+        self.message.setText(f"PlantVillage 참고 사진을 확인하는 중… {checked}/{total}")
+
+    def show_result(self, result):
+        from leafcheck.images import read_image
+
+        self.result = result
+        self.message.setText(result.notice or "사진 비교가 완료되었습니다.")
+        self.details.clear()
+        self.reference.clear()
+        if result.confirmed:
+            self.category.setText(display_name(result.confirmed))
+            self.summary.setText("이 사진에 저장된 정답")
+        elif result.guess:
+            self.category.setText(display_name(result.guess))
+            self.summary.setText("비교 후보 · 아래 참고 사진으로 결과를 확인하세요.")
+        else:
+            self.category.setText("비교할 사진이 없습니다")
+            self.summary.setText("사진의 정답을 저장하면 다음 사진과 비교할 수 있습니다.")
+        for match, (row, image, caption, source) in zip(result.matches, self.matches):
+            thumbnail = image_pixmap(read_image(BytesIO(match.thumbnail)))
+            image.setPixmap(thumbnail.scaled(image.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                              Qt.TransformationMode.SmoothTransformation))
+            caption.setText(f"{display_name(match.label)} · 유사도 {match.similarity:.0%}")
+            if match.source:
+                source.setText(f'<a href="{match.source}">PlantVillage 원본 열기</a>')
+            else:
+                source.setText("내가 확인한 사진")
+            row.show()
+        info = TOMATO_DISEASES.get(result.confirmed or result.guess)
+        if info:
+            self.details.setText(info.description)
+            self.reference.setText(f'<a href="{info.reference}">질병 참고 자료 열기</a>')
+        self.feedback.setEnabled(True)
+        self.refresh_summary()
+
+    def save_feedback(self):
+        if self.result is None:
+            return
+        dialog = FeedbackDialog(self.library.labels(), self.result.confirmed or self.result.guess, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self.library.remember(self.result.photo, dialog.result_label, self.result.guess)
+        except Exception:
+            traceback.print_exc()
+            self.message.setText("정답을 저장할 수 없습니다.")
+            return
+        self.show_result(replace(self.result, confirmed=dialog.result_label, notice="정답을 저장했습니다."))
+
+    def refresh_summary(self):
+        public, remembered, measured, correct = self.library.summary()
+        accuracy = f" · 직접 확인한 첫 후보 {correct}/{measured}건 일치" if measured else ""
+        self.statistics.setText(f"저장된 공개 사진 {public}장 · 내가 확인한 사진 {remembered}장{accuracy}")
+
     def analysis_failed(self):
-        self.show_message("사진 분석을 완료하지 못했습니다. 다른 사진으로 다시 시도해 주세요.", error=True)
-
-    def show_result(self, scores):
-        self.message.hide()
-        best, probability = scores[0]
-        self.category.setText(display_name(best))
-        confidence = " · 여러 범주의 점수가 비슷할 수 있습니다." if probability < 0.6 else ""
-        self.summary.setText(f"{health_status(best)} · 모델 점수 {probability:.1%}{confidence}")
-        for index, (caption, bar) in enumerate(self.bars):
-            visible = index < len(scores)
-            caption.setVisible(visible)
-            bar.setVisible(visible)
-            if visible:
-                category, score = scores[index]
-                text = f"{display_name(category)}   {score:.1%}"
-                caption.setText(text)
-                bar.setAccessibleName(text)
-                bar.setValue(round(score * 1000))
-        info = TOMATO_DISEASES.get(best)
-        self.reference = info.reference if info else None
-        self.reference_button.setVisible(bool(self.reference))
-        self.details.setText(info.description if info else "모델 점수는 학습된 범주 간 상대 점수입니다.")
-        self.results.show()
-
-    def open_reference(self):
-        if self.reference:
-            QDesktopServices.openUrl(QUrl(self.reference))
+        self.message.setText("사진을 비교할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요.")
 
     def finish_analysis(self):
-        self.worker.deleteLater()
-        self.worker = None
+        if self.worker is not None:
+            self.worker.deleteLater()
+            self.worker = None
         if self.close_when_finished:
             self.close()
             return
         self.open_button.setEnabled(True)
-        self.model.setEnabled(True)
-        self.analyze.setEnabled(True)
+        self.public.setEnabled(True)
+        self.analyze.setEnabled(self.image is not None)
 
     def closeEvent(self, event):
-        if self.worker is not None:
+        if not self.open_button.isEnabled():
             self.close_when_finished = True
+            if self.worker is not None:
+                self.worker.requestInterruption()
             event.ignore()
             return
         super().closeEvent(event)
