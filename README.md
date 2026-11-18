@@ -4,20 +4,22 @@
 
 ## 설치와 실행
 
-### Windows 실행 파일
+### Windows 설치 프로그램
 
-[LeafCheck.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck.exe) · [ZIP으로 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/archive/refs/heads/windows-download.zip)
+[LeafCheck-Setup.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup.exe)
 
-Windows 10/11 x64에서는 배포된 **LeafCheck.exe**를 더블클릭하세요. 전용 앱 창에서 사진을 열거나 끌어다 놓고 **잎 사진 분석**을 눌러 결과를 확인할 수 있습니다. 실행 파일 하나에 앱과 학습 모델이 포함되어 있으며 관리자 권한 없이 현재 사용자 계정으로 실행됩니다. 창을 닫으면 앱이 종료되고 실행 중 생성한 임시 파일이 정리됩니다.
+Windows 10/11 x64에서는 **LeafCheck-Setup.exe**를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
-실행 파일을 다시 만들려면 Go 1.23 이상과 학습 환경을 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 다른 학습 결과를 묶으려면 `--models`로 CNN 및 MobileNetV2 산출물 폴더를 지정하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
+설치가 끝나면 **바탕화면**이나 **시작 메뉴**에서 LeafCheck를 여세요. 전용 앱 창에서 사진을 열거나 끌어다 놓고 **잎 사진 분석**을 누르면 됩니다. 제거하려면 **설정 → 앱 → 설치된 앱 → LeafCheck → 제거**를 선택하세요.
+
+설치 프로그램을 다시 만들려면 Go 1.23 이상, NSIS 3.11 이상과 학습 환경을 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 다른 학습 결과를 묶으려면 `--models`로 CNN 및 MobileNetV2 산출물 폴더를 지정하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
 
 ```bash
 python -m pip install onnx==1.20.1
 python packaging/windows/build.py --models artifacts/multiplant
 ```
 
-출력은 `dist/LeafCheck.exe`입니다. Windows 앱은 학습된 PyTorch 모델을 ONNX로 변환해 사용합니다.
+출력은 `dist/LeafCheck-Setup.exe`입니다. Windows 앱은 학습된 PyTorch 모델을 ONNX로 변환해 사용합니다.
 
 ### 개발 환경 설치
 

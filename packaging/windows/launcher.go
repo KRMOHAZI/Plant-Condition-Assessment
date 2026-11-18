@@ -1,11 +1,7 @@
 package main
 
 import (
-	"archive/zip"
-	"bytes"
-	_ "embed"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,49 +10,20 @@ import (
 	"unsafe"
 )
 
-//go:embed payload.zip
-var payload []byte
-
-func extract(root string) error {
-	archive, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
+func launch() error {
+	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	for _, entry := range archive.File {
-		name, err := filepath.Localize(entry.Name)
-		if err != nil || !entry.Mode().IsRegular() {
-			return fmt.Errorf("invalid file in package: %s", entry.Name)
-		}
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return err
-		}
-		if err := writeEntry(path, entry); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeEntry(path string, entry *zip.File) error {
-	input, err := entry.Open()
-	if err != nil {
+	root := filepath.Dir(executable)
+	name, _ := syscall.UTF16PtrFromString(`Local\LeafCheck.Running`)
+	createMutex := syscall.NewLazyDLL("kernel32.dll").NewProc("CreateMutexW")
+	handle, _, err := createMutex.Call(0, 0, uintptr(unsafe.Pointer(name)))
+	if handle == 0 {
 		return err
 	}
-	defer input.Close()
-	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(output, input)
-	closeErr := output.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
-}
+	defer syscall.CloseHandle(syscall.Handle(handle))
 
-func run(root string) error {
 	runtime := filepath.Join(root, "runtime")
 	cmd := exec.Command(filepath.Join(runtime, "pythonw.exe"), "-I", "-B", filepath.Join(root, "desktop.py"))
 	cmd.Dir = root
@@ -76,32 +43,6 @@ func run(root string) error {
 		return fmt.Errorf("%w\n%s", err, diagnostic)
 	}
 	return nil
-}
-
-func launch() error {
-	if len(os.Args) == 3 && os.Args[1] == "--unpack" {
-		root, err := filepath.Abs(os.Args[2])
-		if err != nil {
-			return err
-		}
-		if err := os.Mkdir(root, 0700); err != nil {
-			return err
-		}
-		if err := extract(root); err != nil {
-			_ = os.RemoveAll(root)
-			return err
-		}
-		return nil
-	}
-	root, err := os.MkdirTemp("", "LeafCheck-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(root)
-	if err := extract(root); err != nil {
-		return err
-	}
-	return run(root)
 }
 
 func main() {

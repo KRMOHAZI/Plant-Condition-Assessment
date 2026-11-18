@@ -1,10 +1,12 @@
 LeafCheck Desktop for Windows x64
 
-Double-click LeafCheck.exe to open the app. Select a leaf photo or drop it
-onto the preview, then click the analysis button. Close the app window to exit.
+Run LeafCheck-Setup.exe and choose who can use the app and where to install
+it. The installer creates desktop and Start menu shortcuts. Close the
+LeafCheck window to exit. To remove the app, use Windows Settings >
+Apps > Installed apps > LeafCheck.
 
-LeafCheck runs as the current user. The launcher unpacks its runtime into
-the current user's temporary directory and removes it when the app closes.
+A current-user installation runs without administrator privileges. An
+all-users installation requires Windows administrator approval.
 
 Third-party components
 
@@ -13,7 +15,5 @@ The license texts are included under licenses. Source is available at:
 https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
 https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.8.3
 
-To run with replacement DLLs, run LeafCheck.exe --unpack LeafCheck-runtime
-from a terminal. Wait for that process to exit, replace the desired DLLs
-in LeafCheck-runtime/runtime/Lib/site-packages/PySide6 (or shiboken6), then
-start LeafCheck-runtime/runtime/pythonw.exe -I -B LeafCheck-runtime/desktop.py.
+With the app closed, replacement DLLs can be installed in
+runtime/Lib/site-packages/PySide6 or shiboken6 under the installation path.

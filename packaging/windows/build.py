@@ -1,4 +1,4 @@
-"""Build the standalone Windows x64 LeafCheck desktop executable."""
+"""Build the Windows x64 LeafCheck desktop installer."""
 
 import argparse
 import hashlib
@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZipFile
 
 from PIL import Image, ImageDraw
 
@@ -114,7 +114,21 @@ def make_windows_resources(work, go):
     )
 
 
-def build(models, output, go):
+def write_uninstall_inventory(work, bundle):
+    files = []
+    directories = []
+    for path in sorted(bundle.rglob("*"), key=lambda path: (-len(path.parts), path)):
+        relative = str(path.relative_to(bundle).as_posix()).replace("/", "\\")
+        relative = relative.replace("$", "$$").replace('"', '$\\"')
+        if path.is_file():
+            files.append(f'Delete "$INSTDIR\\{relative}"')
+        elif path.is_dir():
+            directories.append(f'RMDir "$INSTDIR\\{relative}"')
+    (work / "uninstall-files.nsh").write_text("\n".join(files) + "\n", encoding="utf-8")
+    (work / "uninstall-dirs.nsh").write_text("\n".join(directories) + "\n", encoding="utf-8")
+
+
+def build(models, output, go, makensis):
     sys.path.insert(0, str(ROOT))
     from export_models import export
 
@@ -139,25 +153,25 @@ def build(models, output, go):
         shutil.copy2(HERE / "launcher.go", work)
         (work / "go.mod").write_text("module leafcheck-launcher\n\ngo 1.23\n", encoding="ascii")
         make_windows_resources(work, go)
-        with ZipFile(work / "payload.zip", "w", compression=ZIP_DEFLATED, compresslevel=4) as zip_file:
-            for path in sorted(bundle.rglob("*")):
-                if path.is_file():
-                    zip_file.write(path, path.relative_to(bundle).as_posix())
         env = dict(os.environ, GOOS="windows", GOARCH="amd64", CGO_ENABLED="0")
-        executable = work / "LeafCheck.exe"
+        executable = bundle / "LeafCheck.exe"
         subprocess.run(
             [go, "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w -H windowsgui",
              "-o", str(executable), "."],
             cwd=work, env=env, check=True,
         )
-        executable.replace(output)
+        shutil.copy2(HERE / "installer.nsi", work)
+        write_uninstall_inventory(work, bundle)
+        subprocess.run([makensis, "-V3", "installer.nsi"], cwd=work, check=True)
+        (work / "LeafCheck-Setup.exe").replace(output)
     print(f"Created {output}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, default=ROOT / "artifacts/multiplant")
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/LeafCheck.exe")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/LeafCheck-Setup.exe")
     parser.add_argument("--go", default="go", help="Path to the Go compiler")
+    parser.add_argument("--makensis", default="makensis", help="Path to the NSIS compiler")
     args = parser.parse_args()
-    build(args.models.resolve(), args.output.resolve(), args.go)
+    build(args.models.resolve(), args.output.resolve(), args.go, args.makensis)
