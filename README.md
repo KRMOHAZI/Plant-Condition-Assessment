@@ -6,9 +6,9 @@
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup.exe)
+[LeafCheck-Setup-1.1.2.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.1.2.exe)
 
-Windows 10/11 x64에서는 **LeafCheck-Setup.exe**를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
+Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
 설치가 끝나면 **바탕화면**이나 **시작 메뉴**에서 LeafCheck를 여세요. 사진을 열거나 끌어다 놓고 **참고 사진 찾고 비교하기**를 누르세요. 제거하려면 **설정 → 앱 → 설치된 앱 → LeafCheck → 제거**를 선택하세요.
 
@@ -33,7 +33,9 @@ python -m pip install Pillow
 python packaging/windows/build.py
 ```
 
-출력은 `dist/LeafCheck-Setup.exe`입니다. 아래 CNN 및 MobileNetV2 학습 절차는 Streamlit에서 모델을 비교하는 실험에 사용합니다.
+출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올린 뒤 이 README의 다운로드 이름과 링크를 갱신합니다.
+
+아래 CNN 및 MobileNetV2 학습 절차는 Streamlit에서 모델을 비교하는 실험에 사용합니다.
 
 ### 개발 환경 설치
 

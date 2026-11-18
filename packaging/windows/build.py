@@ -16,6 +16,8 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+APP_VERSION = "1.1.2"
+INSTALLER_NAME = f"LeafCheck-Setup-{APP_VERSION}.exe"
 PYTHON_VERSION = "3.12.10"
 PYTHON_PACKAGE = (
     "https://api.nuget.org/v3-flatcontainer/python/"
@@ -187,14 +189,14 @@ def build(output, go, makensis):
         )
         shutil.copy2(HERE / "installer.nsi", work)
         write_install_inventory(work, bundle)
-        subprocess.run([makensis, "-V3", "installer.nsi"], cwd=work, check=True)
-        (work / "LeafCheck-Setup.exe").replace(output)
+        subprocess.run([makensis, "-V3", f"-DAPP_VERSION={APP_VERSION}", "installer.nsi"], cwd=work, check=True)
+        (work / INSTALLER_NAME).replace(output)
     print(f"Created {output}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/LeafCheck-Setup.exe")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist" / INSTALLER_NAME)
     parser.add_argument("--go", default="go", help="Path to the Go compiler")
     parser.add_argument("--makensis", default="makensis", help="Path to the NSIS compiler")
     args = parser.parse_args()

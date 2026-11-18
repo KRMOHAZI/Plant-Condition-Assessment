@@ -7,10 +7,9 @@ Target amd64-unicode
 !include "nsDialogs.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LeafCheck"
-!define APP_VERSION "1.1.1"
 !include "install-info.nsh"
 Name "LeafCheck"
-OutFile "LeafCheck-Setup.exe"
+OutFile "LeafCheck-Setup-${APP_VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\LeafCheck"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma

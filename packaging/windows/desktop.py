@@ -40,6 +40,12 @@ QPushButton, QComboBox {
 }
 QPushButton:hover, QComboBox:hover { background: #eaf4ed; }
 QPushButton:focus, QComboBox:focus { border: 2px solid #397a5c; }
+QComboBox { combobox-popup: 0; }
+QComboBox QAbstractItemView {
+    background: #ffffff; color: #1c342c; border: 1px solid #9cb7a7;
+    selection-background-color: #25664c; selection-color: #ffffff;
+}
+QComboBox QAbstractItemView::item { min-height: 28px; padding: 0 8px; }
 QPushButton#primary { background: #25664c; color: #ffffff; font-weight: bold; border-color: #25664c; }
 QPushButton#primary:hover { background: #174e39; }
 QPushButton:disabled, QPushButton#primary:disabled {

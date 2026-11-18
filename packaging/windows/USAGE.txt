@@ -1,7 +1,7 @@
 LeafCheck Desktop for Windows x64
 
-Run LeafCheck-Setup.exe and choose who can use the app and where to install
-it. The installer creates desktop and Start menu shortcuts. Close the
+Run LeafCheck-Setup-<version>.exe and choose who can use the app and where to
+install it. The installer creates desktop and Start menu shortcuts. Close the
 LeafCheck window to exit. To remove the app, use Windows Settings >
 Apps > Installed apps > LeafCheck.
 
