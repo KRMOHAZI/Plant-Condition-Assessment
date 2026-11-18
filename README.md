@@ -6,16 +6,18 @@
 
 ### Windows 실행 파일
 
-Windows 10/11 x64에서는 배포용 ZIP을 **모두 압축 해제**한 뒤 `LeafCheck\LeafCheck.exe`를 더블클릭하세요. 준비가 끝나면 기본 브라우저가 열립니다. 앱을 사용하는 동안 실행 창을 열어 두고, 종료하려면 실행 창을 닫거나 Ctrl+C를 누르세요. 앱과 학습 모델이 ZIP에 포함되어 있으며 사진 분석은 PC에서 실행됩니다.
+[LeafCheck.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck.exe) · [ZIP으로 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/archive/refs/heads/windows-download.zip)
 
-배포용 ZIP을 다시 만들려면 Go와 학습 환경을 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 다른 학습 결과를 묶으려면 `--models`로 CNN 및 MobileNetV2 산출물 폴더를 지정하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
+Windows 10/11 x64에서는 배포된 **LeafCheck.exe**를 더블클릭하세요. 전용 앱 창에서 사진을 열거나 끌어다 놓고 **잎 사진 분석**을 눌러 결과를 확인할 수 있습니다. 실행 파일 하나에 앱과 학습 모델이 포함되어 있으며 관리자 권한 없이 현재 사용자 계정으로 실행됩니다. 창을 닫으면 앱이 종료되고 실행 중 생성한 임시 파일이 정리됩니다.
+
+실행 파일을 다시 만들려면 Go 1.23 이상과 학습 환경을 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 다른 학습 결과를 묶으려면 `--models`로 CNN 및 MobileNetV2 산출물 폴더를 지정하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
 
 ```bash
 python -m pip install onnx==1.20.1
 python packaging/windows/build.py --models artifacts/multiplant
 ```
 
-출력은 `dist/LeafCheck-Windows-x64.zip`입니다. Windows 실행 파일은 학습된 PyTorch 모델을 ONNX로 변환해 사용합니다.
+출력은 `dist/LeafCheck.exe`입니다. Windows 앱은 학습된 PyTorch 모델을 ONNX로 변환해 사용합니다.
 
 ### 개발 환경 설치
 

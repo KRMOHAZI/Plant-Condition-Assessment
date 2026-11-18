@@ -1,116 +1,115 @@
 package main
 
 import (
-	"bufio"
+	"archive/zip"
+	"bytes"
+	_ "embed"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"syscall"
-	"time"
+	"unsafe"
 )
 
-func run(root string, noBrowser bool) error {
-	pythonName := "python"
-	openBrowser := func(url string) *exec.Cmd { return exec.Command("xdg-open", url) }
-	if runtime.GOOS == "windows" {
-		pythonName = "python.exe"
-		openBrowser = func(url string) *exec.Cmd {
-			return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url)
-		}
-	}
+//go:embed payload.zip
+var payload []byte
 
-	python := filepath.Join(root, "runtime", pythonName)
-	if _, err := os.Stat(python); err != nil {
-		return fmt.Errorf("extract the complete LeafCheck folder before running the launcher: %w", err)
-	}
-
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+func extract(root string) error {
+	archive, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
 	if err != nil {
 		return err
 	}
-	port := fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
-	listener.Close()
-	url := "http://127.0.0.1:" + port
-
-	cmd := exec.Command(python, "-I", "-B", "-u", "-m", "streamlit", "run", filepath.Join(root, "app.py"),
-		"--server.address=127.0.0.1", "--server.port="+port, "--server.headless=true",
-		"--browser.gatherUsageStats=false", "--server.fileWatcherType=none")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(),
-		"LEAFCHECK_ARTIFACTS="+filepath.Join(root, "artifacts"),
-		"LEAFCHECK_SAMPLES="+filepath.Join(root, "samples"))
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stop)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	defer cmd.Process.Kill()
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	client := http.Client{Timeout: 500 * time.Millisecond, Transport: &http.Transport{}}
-	defer client.CloseIdleConnections()
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
-	timeout := time.NewTimer(2 * time.Minute)
-	defer timeout.Stop()
-
-	fmt.Println("Starting LeafCheck...")
-	for {
-		select {
-		case err := <-done:
-			return fmt.Errorf("the application exited before it was ready (%v)", err)
-		case <-stop:
-			return nil
-		case <-timeout.C:
-			return fmt.Errorf("the application did not start within two minutes")
-		case <-tick.C:
-			response, err := client.Get(url + "/_stcore/health")
-			if err != nil {
-				continue
-			}
-			body, err := io.ReadAll(io.LimitReader(response.Body, 16))
-			response.Body.Close()
-			if err != nil || response.StatusCode != http.StatusOK || string(body) != "ok" {
-				continue
-			}
-			fmt.Printf("LeafCheck is ready at %s\nKeep this window open while you use the app. Press Ctrl+C to stop.\n", url)
-			if !noBrowser {
-				go func() {
-					if err := openBrowser(url).Run(); err != nil {
-						fmt.Printf("Open %s in your browser.\n", url)
-					}
-				}()
-			}
-			select {
-			case <-stop:
-				return nil
-			case err := <-done:
-				return err
-			}
+	for _, entry := range archive.File {
+		name, err := filepath.Localize(entry.Name)
+		if err != nil || !entry.Mode().IsRegular() {
+			return fmt.Errorf("invalid file in package: %s", entry.Name)
+		}
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return err
+		}
+		if err := writeEntry(path, entry); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func writeEntry(path string, entry *zip.File) error {
+	input, err := entry.Open()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(output, input)
+	closeErr := output.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+func run(root string) error {
+	runtime := filepath.Join(root, "runtime")
+	cmd := exec.Command(filepath.Join(runtime, "pythonw.exe"), "-I", "-B", filepath.Join(root, "desktop.py"))
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(),
+		"QT_PLUGIN_PATH="+filepath.Join(runtime, "Lib", "site-packages", "PySide6", "plugins"),
+		"QT_QPA_PLATFORM=windows")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		diagnostic := strings.TrimSpace(string(output))
+		if len(diagnostic) > 1200 {
+			diagnostic = diagnostic[len(diagnostic)-1200:]
+		}
+		if diagnostic == "" {
+			return err
+		}
+		return fmt.Errorf("%w\n%s", err, diagnostic)
+	}
+	return nil
+}
+
+func launch() error {
+	if len(os.Args) == 3 && os.Args[1] == "--unpack" {
+		root, err := filepath.Abs(os.Args[2])
+		if err != nil {
+			return err
+		}
+		if err := os.Mkdir(root, 0700); err != nil {
+			return err
+		}
+		if err := extract(root); err != nil {
+			_ = os.RemoveAll(root)
+			return err
+		}
+		return nil
+	}
+	root, err := os.MkdirTemp("", "LeafCheck-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	if err := extract(root); err != nil {
+		return err
+	}
+	return run(root)
 }
 
 func main() {
-	exe, err := os.Executable()
-	if err == nil {
-		noBrowser := len(os.Args) == 2 && os.Args[1] == "--no-browser"
-		err = run(filepath.Dir(exe), noBrowser)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "LeafCheck:", err)
-		fmt.Fprintln(os.Stderr, "Press Enter to close this window.")
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	if err := launch(); err != nil {
+		title, _ := syscall.UTF16PtrFromString("LeafCheck")
+		body, _ := syscall.UTF16PtrFromString("LeafCheck를 열 수 없습니다.\n\n" + strings.ReplaceAll(err.Error(), "\x00", ""))
+		message := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW")
+		message.Call(0, uintptr(unsafe.Pointer(body)), uintptr(unsafe.Pointer(title)), 0x10)
 		os.Exit(1)
 	}
 }
