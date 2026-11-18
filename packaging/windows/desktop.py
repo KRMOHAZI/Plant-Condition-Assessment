@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
-from leafcheck.settings import AnalysisSettings, EXAMPLE_LIMITS, load_settings, save_settings
+from leafcheck.settings import AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 
 DATA_DIRECTORY = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "LeafCheck"
 IMAGE_FILTER = "잎 사진 (*.jpg *.jpeg *.png *.webp)"
@@ -161,6 +161,7 @@ class Analysis(QThread):
     completed = Signal(object)
     failed = Signal()
     fetching = Signal(int, int)
+    training = Signal(int, int, int)
 
     def __init__(self, library, image, settings, parent):
         super().__init__(parent)
@@ -171,10 +172,7 @@ class Analysis(QThread):
     def run(self):
         try:
             result = self.library.compare(
-                self.image, self.settings.use_public, self.fetching.emit, self.isInterruptionRequested,
-                use_feedback=self.settings.use_feedback,
-                example_limit=self.settings.example_limit,
-                regularization=self.settings.regularization,
+                self.image, self.settings, self.fetching.emit, self.training.emit, self.isInterruptionRequested,
             )
         except Exception:
             traceback.print_exc()
@@ -253,8 +251,8 @@ class SettingsDialog(QDialog):
         self.path = path
         self.setObjectName("preferences")
         self.setWindowTitle("분석 설정")
-        self.setMinimumSize(580, 380)
-        self.resize(690, 410)
+        self.setMinimumSize(580, 470)
+        self.resize(690, 490)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 17, 18, 15)
         layout.setSpacing(12)
@@ -309,7 +307,7 @@ class SettingsDialog(QDialog):
 
     def classifier_panel(self):
         card, layout = panel()
-        layout.addWidget(label("분류기", "heading"))
+        layout.addWidget(label("CNN 학습 · CPU", "heading"))
         limit_label = label("최대 학습 사례")
         self.limit = QComboBox()
         self.limit.setAccessibleName("최대 학습 사례")
@@ -318,7 +316,16 @@ class SettingsDialog(QDialog):
         limit_label.setBuddy(self.limit)
         layout.addWidget(limit_label)
         layout.addWidget(self.limit)
-        layout.addWidget(wrapping("올린 사진과 가까운 사례부터 선택합니다. 수를 줄이면 연산량이 줄어듭니다.", "muted"))
+        layout.addWidget(wrapping("식물·상태별로 고르게 선택하며, 같은 범주에서는 확인한 사진을 우선합니다.", "muted"))
+        epochs_label = label("학습 반복 횟수")
+        self.epochs = QComboBox()
+        self.epochs.setAccessibleName("학습 반복 횟수")
+        for count in EPOCHS:
+            self.epochs.addItem(f"{count}회", count)
+        epochs_label.setBuddy(self.epochs)
+        layout.addWidget(epochs_label)
+        layout.addWidget(self.epochs)
+        layout.addWidget(wrapping("새로 학습할 때 전체 자료를 반복해서 보는 횟수입니다.", "muted"))
         layout.addSpacing(6)
         preset_label = label("정규화 강도")
         self.preset = QComboBox()
@@ -337,6 +344,7 @@ class SettingsDialog(QDialog):
         self.feedback.setChecked(settings.use_feedback)
         self.limit.setCurrentIndex(self.limit.findData(settings.example_limit))
         self.preset.setCurrentIndex(self.preset.findData(settings.preset))
+        self.epochs.setCurrentIndex(self.epochs.findData(settings.epochs))
         self.validate_sources()
 
     def validate_sources(self):
@@ -350,7 +358,7 @@ class SettingsDialog(QDialog):
         if not self.validate_sources():
             return
         settings = AnalysisSettings(self.public.isChecked(), self.feedback.isChecked(),
-                                    self.limit.currentData(), self.preset.currentData())
+                                    self.limit.currentData(), self.preset.currentData(), self.epochs.currentData())
         try:
             save_settings(self.path, settings)
         except OSError:
@@ -391,14 +399,14 @@ class LeafCheck(QMainWindow):
         self.settings_button.clicked.connect(self.open_settings)
         brand.addWidget(self.settings_button)
         header_layout.addLayout(brand)
-        header_layout.addWidget(label("잎 사진을 참고 자료와 비교하고, 확인한 정답을 저장하세요.", "intro"))
+        header_layout.addWidget(label("잎 사진을 CNN으로 분석하고, 확인한 정답을 다음 학습에 반영하세요.", "intro"))
         layout.addWidget(header)
         content = QHBoxLayout()
         content.setSpacing(12)
         layout.addLayout(content, 1)
         content.addWidget(self.photo_panel(), 1)
         content.addWidget(self.result_panel(), 1)
-        self.statistics = wrapping("정답을 저장하면 다음 사진을 비교할 때 참고합니다.", "muted")
+        self.statistics = wrapping("첫 분석에서 학습하고, 이후 분석에서는 저장한 모델을 사용합니다.", "muted")
         layout.addWidget(self.statistics)
 
     def photo_panel(self):
@@ -416,7 +424,7 @@ class LeafCheck(QMainWindow):
         self.sources = wrapping(role="muted")
         layout.addWidget(self.sources)
         self.update_sources()
-        self.analyze = QPushButton("참고 사진 찾고 비교하기")
+        self.analyze = QPushButton("잎 사진 분석하기")
         self.analyze.setObjectName("primary")
         self.analyze.setEnabled(False)
         self.analyze.clicked.connect(self.start_analysis)
@@ -438,13 +446,13 @@ class LeafCheck(QMainWindow):
         self.settings = dialog.settings
         self.update_sources()
         self.clear_result()
-        self.message.setText("설정이 저장되었습니다. 사진을 선택한 뒤 비교하세요." if self.image is None
-                             else "설정이 저장되었습니다. 새 설정으로 다시 비교할 수 있습니다.")
+        self.message.setText("설정이 저장되었습니다. 사진을 선택한 뒤 분석하세요." if self.image is None
+                             else "설정이 저장되었습니다. 새 설정으로 다시 분석할 수 있습니다.")
 
     def result_panel(self):
         card, layout = panel()
-        layout.addWidget(label("비교 결과", "heading"))
-        self.message = wrapping("사진을 선택한 뒤 비교를 시작하세요.", "muted")
+        layout.addWidget(label("분석 결과", "heading"))
+        self.message = wrapping("사진을 선택한 뒤 분석을 시작하세요.", "muted")
         layout.addWidget(self.message)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -487,7 +495,7 @@ class LeafCheck(QMainWindow):
         self.feedback.setEnabled(False)
         self.feedback.clicked.connect(self.save_feedback)
         layout.addWidget(self.feedback)
-        layout.addWidget(wrapping("정답을 저장하면 축소 사진과 비교 정보가 이 PC에 남습니다.", "muted"))
+        layout.addWidget(wrapping("정답과 축소 사진은 이 PC에 저장됩니다.", "muted"))
         self.clear_result()
         return card
 
@@ -521,7 +529,7 @@ class LeafCheck(QMainWindow):
         self.preview.set_photo(image_pixmap(photo))
         self.filename.setText(Path(path).name)
         self.filename.setToolTip(Path(path).name)
-        self.message.setText("사진이 준비되었습니다. 비교를 시작하세요.")
+        self.message.setText("사진이 준비되었습니다. 분석을 시작하세요.")
         self.analyze.setEnabled(True)
 
     def clear_result(self):
@@ -558,17 +566,21 @@ class LeafCheck(QMainWindow):
         self.worker.completed.connect(self.show_result)
         self.worker.failed.connect(self.analysis_failed)
         self.worker.fetching.connect(self.show_progress)
+        self.worker.training.connect(self.show_training_progress)
         self.worker.finished.connect(self.finish_analysis)
         self.worker.start()
 
     def show_progress(self, checked, total):
         self.message.setText(f"PlantVillage 참고 사진을 확인하는 중… {checked}/{total}")
 
+    def show_training_progress(self, epoch, total, count):
+        self.message.setText(f"CNN 학습 중… {epoch}/{total}회 · 사진 {count}장")
+
     def show_result(self, result):
         from leafcheck.images import read_image
 
         self.result = result
-        self.message.setText(result.notice or "사진 비교가 완료되었습니다.")
+        self.message.setText(result.notice or ("CNN 분석이 완료되었습니다." if result.guess else ""))
         self.details.clear()
         self.reference.clear()
         if result.confirmed:
@@ -576,15 +588,16 @@ class LeafCheck(QMainWindow):
             self.summary.setText("이 사진에 저장된 정답")
         elif result.guess:
             self.category.setText(display_name(result.guess))
-            self.summary.setText("비교 후보 · 아래 참고 사진으로 결과를 확인하세요.")
+            self.summary.setText("CNN 예측 후보 · 모델 점수와 참고 사진을 확인하세요.")
         else:
-            self.category.setText("비교할 사진이 없습니다")
-            self.summary.setText("사진의 정답을 저장하면 다음 사진과 비교할 수 있습니다.")
+            self.category.setText("학습 자료가 부족합니다")
+            self.summary.setText("분류를 시작하려면 식물·상태 조합이 두 가지 이상 필요합니다. "
+                                 "공개 사진을 켜거나 서로 다른 범주의 정답 사진을 저장하세요.")
         for match, (row, image, caption, source) in zip(result.matches, self.matches):
             thumbnail = image_pixmap(read_image(BytesIO(match.thumbnail)))
             image.setPixmap(thumbnail.scaled(image.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                               Qt.TransformationMode.SmoothTransformation))
-            caption.setText(f"{display_name(match.label)} · 유사도 {match.similarity:.0%}")
+            caption.setText(f"{display_name(match.label)} · 모델 점수 {match.score:.0%}")
             if match.source:
                 source.setText(f'<a href="{match.source}">PlantVillage 원본 열기</a>')
             else:
@@ -609,7 +622,8 @@ class LeafCheck(QMainWindow):
             traceback.print_exc()
             self.message.setText("정답을 저장할 수 없습니다.")
             return
-        self.show_result(replace(self.result, confirmed=dialog.result_label, notice="정답을 저장했습니다."))
+        self.show_result(replace(self.result, confirmed=dialog.result_label,
+                                 notice="정답을 저장했습니다. 내 사진을 사용하면 다음 새 사진 분석 전에 다시 학습합니다."))
 
     def refresh_summary(self):
         public, remembered, measured, correct = self.library.summary()
@@ -617,7 +631,7 @@ class LeafCheck(QMainWindow):
         self.statistics.setText(f"저장된 공개 사진 {public}장 · 내가 확인한 사진 {remembered}장{accuracy}")
 
     def analysis_failed(self):
-        self.message.setText("사진을 비교할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요.")
+        self.message.setText("사진을 분석할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요.")
 
     def finish_analysis(self):
         if self.worker is not None:

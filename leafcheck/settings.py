@@ -6,7 +6,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 EXAMPLE_LIMITS = (256, 512, 1024)
-REGULARIZATION = {"balanced": .01, "conservative": .10}
+EPOCHS = (12, 24, 36)
+WEIGHT_DECAY = {"balanced": .0005, "conservative": .01}
 
 
 @dataclass(frozen=True)
@@ -15,10 +16,11 @@ class AnalysisSettings:
     use_feedback: bool = True
     example_limit: int = 1024
     preset: str = "balanced"
+    epochs: int = 24
 
     @property
-    def regularization(self):
-        return REGULARIZATION[self.preset]
+    def weight_decay(self):
+        return WEIGHT_DECAY[self.preset]
 
 
 def load_settings(path):
@@ -32,6 +34,7 @@ def load_settings(path):
     public = saved.get("use_public")
     feedback = saved.get("use_feedback")
     count = saved.get("example_limit")
+    epochs = saved.get("epochs")
     preset = saved.get("preset")
     public = public if type(public) is bool else defaults.use_public
     feedback = feedback if type(feedback) is bool else defaults.use_feedback
@@ -41,7 +44,8 @@ def load_settings(path):
         use_public=public,
         use_feedback=feedback,
         example_limit=count if type(count) is int and count in EXAMPLE_LIMITS else defaults.example_limit,
-        preset=preset if isinstance(preset, str) and preset in REGULARIZATION else defaults.preset,
+        preset=preset if isinstance(preset, str) and preset in WEIGHT_DECAY else defaults.preset,
+        epochs=epochs if type(epochs) is int and epochs in EPOCHS else defaults.epochs,
     )
 
 

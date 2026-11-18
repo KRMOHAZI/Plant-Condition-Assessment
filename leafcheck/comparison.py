@@ -21,36 +21,19 @@ REPOSITORY = "spMohanty/PlantVillage-Dataset"
 SOURCE = f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/raw/color"
 
 
-def rank_labels(photo, refs, *, example_limit=1024, regularization=.01):
-    valid = [row for row in refs if len(row[2]) == len(photo.features)]
-    if not valid:
-        return []
+def reference_matches(photo, refs, predictions):
     vector = np.frombuffer(photo.features, dtype="<f4")
-    examples = np.stack([np.frombuffer(row[2], dtype="<f4") for row in valid])
-    distances = np.maximum(2 - 2 * (examples @ vector), 0)
-    nearest = np.argsort(distances, kind="stable")
-
-    # Fit a regularized classifier from the examples available for this photo.
-    # Limit the solve for large personal libraries without limiting storage.
-    nearest = nearest[:example_limit]
-    examples = examples[nearest]
-    distances = distances[nearest]
-    selected = [valid[i] for i in nearest]
-    example_labels = np.array([row[1] for row in selected])
-    labels = np.unique(example_labels)
-    kernel = np.exp(-2 * np.maximum(2 - 2 * (examples @ examples.T), 0))
-    kernel.flat[::len(examples) + 1] += regularization
-    targets = (example_labels[:, None] == labels).astype("<f4")
-    weights = np.linalg.solve(kernel, targets)
-    scores = np.exp(-2 * distances) @ weights
-
     matches = []
-    for index in np.argsort(-scores, kind="stable")[:3]:
-        label = labels[index]
-        best = int(np.flatnonzero(example_labels == label)[0])
-        source, _, _, thumbnail = selected[best]
-        similarity = float(max(0, 1 - np.sqrt(distances[best] / 2)))
-        matches.append(Match(str(label), thumbnail, source, similarity))
+    for label, score in predictions:
+        candidates = [row for row in refs if row[1] == label]
+
+        def distance(row):
+            if len(row[2]) != len(photo.features):
+                return float("inf")
+            return -float(np.frombuffer(row[2], dtype="<f4") @ vector)
+
+        source, _, _, thumbnail = min(candidates, key=distance)
+        matches.append(Match(label, thumbnail, source, score))
     return matches
 
 
@@ -66,7 +49,7 @@ class Match:
     label: str
     thumbnail: bytes
     source: str
-    similarity: float
+    score: float
 
 
 @dataclass(frozen=True)
@@ -214,19 +197,32 @@ class Library:
                     progress(start + len(batch), len(pending))
         return all_ok
 
-    def compare(self, image, use_public, progress, cancelled=lambda: False, *,
-                use_feedback=True, example_limit=1024, regularization=.01):
+    def compare(self, image, settings, fetching, training, cancelled):
         photo = describe(image)
         notice = ""
-        if use_public and not self.fetch_examples(progress, cancelled):
-            notice = "공개 사진을 모두 받지 못했습니다. 저장된 자료로 비교할 수 있습니다."
         with closing(connect(self.path)) as db:
             confirmed = db.execute("SELECT label FROM feedback WHERE key=?", (photo.key,)).fetchone()
-            refs = db.execute("SELECT source, label, features, thumbnail FROM examples").fetchall() if use_public else []
-            if use_feedback:
+        if confirmed:
+            return Comparison(photo, None, [], confirmed[0], "저장된 정답을 불러왔습니다.")
+        if settings.use_public and not self.fetch_examples(fetching, cancelled):
+            notice = "공개 사진을 모두 받지 못했습니다. 받은 자료를 사용합니다."
+
+        refs = []
+        with closing(connect(self.path)) as db:
+            if settings.use_feedback:
                 refs.extend(db.execute(
-                    "SELECT '', label, features, thumbnail FROM feedback WHERE key <> ?", (photo.key,),
+                    "SELECT '', label, features, thumbnail FROM feedback ORDER BY key",
                 ))
-        matches = rank_labels(photo, refs, example_limit=example_limit, regularization=regularization)
-        return Comparison(photo, matches[0].label if matches else None, matches,
-                          confirmed[0] if confirmed else None, notice)
+            if settings.use_public:
+                refs.extend(db.execute("SELECT source, label, features, thumbnail FROM examples ORDER BY source"))
+        if len({row[1] for row in refs}) < 2 or cancelled():
+            return Comparison(photo, None, [], None, notice)
+
+        from leafcheck.desktop_model import load_or_train, predict, select_examples
+
+        examples = select_examples(refs, settings.example_limit)
+        model, labels = load_or_train(self.path.with_name("image-cnn-v1.pt"), examples, settings, training, cancelled)
+        if model is None:
+            return Comparison(photo, None, [], None, notice)
+        matches = reference_matches(photo, examples, predict(model, labels, image))
+        return Comparison(photo, matches[0].label, matches, None, notice)

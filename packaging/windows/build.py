@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 INSTALLER_NAME = f"LeafCheck-Setup-{APP_VERSION}.exe"
 PYTHON_VERSION = "3.12.10"
 PYTHON_PACKAGE = (
@@ -25,6 +25,9 @@ PYTHON_PACKAGE = (
 )
 PYTHON_SHA256 = "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"
 TARGET = ["--platform", "win_amd64", "--python-version", "3.12", "--only-binary=:all:"]
+TORCH_WHEEL = "torch-2.8.0+cpu-cp312-cp312-win_amd64.whl"
+TORCH_URL = "https://download-r2.pytorch.org/whl/cpu/" + TORCH_WHEEL.replace("+", "%2B")
+TORCH_SHA256 = "2be20b2c05a0cce10430cc25f32b689259640d273232b2de357c35729132256d"
 
 
 def install_python(destination, work):
@@ -67,6 +70,24 @@ def install_packages(runtime, work):
         shutil.copy2(dll, runtime / dll.name)
     trim_qt(install / "PySide6")
     shutil.copytree(install, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("bin", "Scripts"))
+
+
+def install_torch(runtime, work, wheel):
+    if wheel is None:
+        wheel = work / TORCH_WHEEL
+        with urlopen(TORCH_URL, timeout=120) as response, wheel.open("wb") as output:
+            shutil.copyfileobj(response, output)
+    with wheel.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != TORCH_SHA256:
+            raise ValueError("The PyTorch CPU wheel checksum did not match.")
+
+    # Keep the runtime and license, omitting C++ headers, import libraries and build tools.
+    build_only = ("torch/bin/", "torch/include/", "torch/share/")
+    target = runtime / "Lib/site-packages"
+    with ZipFile(wheel) as archive:
+        for entry in archive.infolist():
+            if not entry.is_dir() and not entry.filename.startswith(build_only) and not entry.filename.endswith((".lib", ".pyi")):
+                archive.extract(entry, target)
 
 
 def trim_qt(package):
@@ -158,7 +179,7 @@ def write_install_inventory(work, bundle):
     (work / "uninstall-dirs.nsh").write_text("\n".join(directories) + "\n", encoding="utf-8")
 
 
-def build(output, go, makensis):
+def build(output, go, makensis, torch_wheel=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory)
@@ -167,12 +188,13 @@ def build(output, go, makensis):
         runtime.mkdir(parents=True)
         install_python(runtime, work)
         install_packages(runtime, work)
+        install_torch(runtime, work, torch_wheel)
 
         shutil.copy2(HERE / "desktop.py", bundle)
         sources = bundle / "leafcheck"
         sources.mkdir()
         for filename in ("__init__.py", "diseases.py", "images.py", "comparison.py",
-                         "settings.py", "reference_examples.tsv"):
+                         "settings.py", "desktop_model.py", "reference_examples.tsv"):
             shutil.copy2(ROOT / "leafcheck" / filename, sources)
         shutil.copy2(HERE / "USAGE.txt", bundle)
         shutil.copytree(HERE / "licenses", bundle / "licenses")
@@ -199,5 +221,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / INSTALLER_NAME)
     parser.add_argument("--go", default="go", help="Path to the Go compiler")
     parser.add_argument("--makensis", default="makensis", help="Path to the NSIS compiler")
+    parser.add_argument("--torch-wheel", type=Path, help="Use a local copy of the pinned Windows PyTorch wheel")
     args = parser.parse_args()
-    build(args.output.resolve(), args.go, args.makensis)
+    build(args.output.resolve(), args.go, args.makensis, args.torch_wheel)

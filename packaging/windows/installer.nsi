@@ -13,6 +13,7 @@ OutFile "LeafCheck-Setup-${APP_VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\LeafCheck"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 VIProductVersion "${APP_VERSION}.0"

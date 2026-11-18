@@ -6,19 +6,19 @@
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.1.2.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.1.2.exe)
+[LeafCheck-Setup-1.2.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.2.0.exe)
 
 Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
-설치가 끝나면 **바탕화면**이나 **시작 메뉴**에서 LeafCheck를 여세요. 사진을 열거나 끌어다 놓고 **참고 사진 찾고 비교하기**를 누르세요. 제거하려면 **설정 → 앱 → 설치된 앱 → LeafCheck → 제거**를 선택하세요.
+설치가 끝나면 **바탕화면**이나 **시작 메뉴**에서 LeafCheck를 여세요. 사진을 열거나 끌어다 놓고 **잎 사진 분석하기**를 누르세요. 제거하려면 **설정 → 앱 → 설치된 앱 → LeafCheck → 제거**를 선택하세요.
 
-Windows 앱은 사전 학습된 가중치 없이 시작합니다. 첫 비교 시 공개 PlantVillage 사진 456장(14개 작물, 38개 범주)을 받습니다. 잎의 색·질감·윤곽 특징으로 분류기를 맞추고, 후보마다 비슷한 사진과 원본 링크를 보여 줍니다. **정답 확인·정정**에서 확인한 식물과 상태를 저장하면 다음 비교에 추가 사례로 쓰입니다. 확인하지 않은 후보는 정답으로 저장되지 않습니다.
+Windows 앱은 첫 분석에서 PlantVillage 공개 사진 912장(14개 작물, 38개 식물·상태 범주)을 받아 CPU에서 PyTorch CNN을 처음부터 학습합니다. 화면에 다운로드와 학습 진행 상황을 표시합니다. 학습을 마치면 식물 종류와 정상·질병 후보, 모델 점수, 후보별 참고 사진을 보여 줍니다. 공개 사진은 원본 링크를 열 수 있습니다.
 
-앱 상단의 **설정**에서 사용할 학습 자료, 최대 학습 사례 수, 분류기의 정규화 강도를 바꿀 수 있습니다. 예를 들어 **PlantVillage 공개 사진**을 끄고 **내가 확인한 사진 반영**을 켜면 저장한 사례만으로 비교합니다. 변경한 설정은 `%LOCALAPPDATA%\LeafCheck\analysis-settings.json`에 보관되고 다음 비교부터 적용됩니다.
+**정답 확인·정정**으로 저장한 사진은 다음 새 사진을 분석할 때 학습에 반영됩니다. 저장한 사례나 학습 설정이 그대로면 `%LOCALAPPDATA%\LeafCheck\image-cnn-v1.pt`에 저장된 모델을 재사용합니다. 학습에는 최소 두 종류의 식물·상태 범주가 필요합니다.
 
-유사도는 식물이나 병해가 맞을 확률과 별개입니다. 하단의 일치 건수는 사용자가 나중에 확인한 첫 후보에 한해 계산합니다. 입력한 사진은 서버에 보내지 않으며 확인한 정답·축소 사진과 공개 사진 캐시는 `%LOCALAPPDATA%\LeafCheck\reference-library-v1.sqlite3`에 보관됩니다.
+앱 상단의 **설정**에서 학습 자료, 최대 사례 수, 학습 반복 횟수(기본 24회), 정규화 강도를 바꿀 수 있습니다. **PlantVillage 공개 사진**을 끄고 **내가 확인한 사진 반영**을 켜면 직접 확인한 사진으로만 학습합니다. 설정은 `%LOCALAPPDATA%\LeafCheck\analysis-settings.json`에 보관됩니다. 입력한 사진은 PC에서 처리하며 확인한 정답·축소 사진과 공개 사진 캐시는 `%LOCALAPPDATA%\LeafCheck\reference-library-v1.sqlite3`에 저장합니다.
 
-분리된 PlantVillage 테스트 사진 342장에서 공개 사진만 사용했을 때 212장(62.0%)을 맞혔고, 별도 검증 세트의 정답 사진 114장을 추가했을 때 216장(63.2%)을 맞혔습니다. 실제 사용 성능은 사진 조건과 추가한 정답의 품질에 따라 달라집니다.
+공개 사진으로 학습한 데스크톱 CNN을 잎 단위로 분리한 PlantVillage 테스트 사진 342장에서 평가했습니다. 237장을 맞혔으며 정확도는 69.3%, Macro F1은 0.6816입니다. 별도 검증 세트에서 범주별 정답 사진 3장씩(총 114장)을 추가한 뒤 다시 학습하니, 같은 테스트에서 246장(71.9%)을 맞혔고 Macro F1은 0.7110이었습니다. 사진 조건과 추가한 정답의 품질에 따라 실제 사용 성능이 달라집니다. 결과 화면의 모델 점수는 후보 순위를 표시하고, 하단의 일치 건수는 사용자가 직접 확인한 첫 후보를 집계합니다.
 
 앱을 열면 시작 창이 나타납니다. 본 창이 45초 안에 열리지 않으면 시작을 중단하고 실행 기록 위치를 안내합니다. 실행 기록의 기본 경로는 `%LOCALAPPDATA%\LeafCheck\Logs\startup.log`입니다. 이전 버전이 창 없이 실행 중이라면 작업 관리자에서 **LeafCheck**를 종료한 뒤 최신 설치 파일을 실행하세요.
 
@@ -26,7 +26,7 @@ Windows 앱은 사전 학습된 가중치 없이 시작합니다. 첫 비교 시
 
 이전에 설치 파일을 직접 삭제해 실행 파일이 사라진 경우, 설치 마법사에서 새 위치를 선택할 수 있습니다. 설치를 완료하면 바탕화면과 시작 메뉴의 기존 LeafCheck 바로가기도 새 위치를 가리킵니다.
 
-설치 프로그램을 다시 만들려면 Go 1.23 이상, NSIS 3.11 이상과 Python 3.11 이상 및 Pillow를 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI에서 받습니다.
+설치 프로그램을 다시 만들려면 Go 1.23 이상, NSIS 3.11 이상과 Python 3.11 이상 및 Pillow를 준비한 후 저장소 폴더에서 아래 명령을 실행하세요. 빌드 시 Windows용 Python은 NuGet, 실행 패키지는 PyPI, CPU 런타임은 PyTorch에서 받습니다. 같은 PyTorch 휠이 이미 있으면 `--torch-wheel`에 파일 경로를 지정할 수 있습니다.
 
 ```bash
 python -m pip install Pillow
