@@ -21,7 +21,7 @@ REPOSITORY = "spMohanty/PlantVillage-Dataset"
 SOURCE = f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/raw/color"
 
 
-def rank_labels(photo, refs):
+def rank_labels(photo, refs, *, example_limit=1024, regularization=.01):
     valid = [row for row in refs if len(row[2]) == len(photo.features)]
     if not valid:
         return []
@@ -32,14 +32,14 @@ def rank_labels(photo, refs):
 
     # Fit a regularized classifier from the examples available for this photo.
     # Limit the solve for large personal libraries without limiting storage.
-    nearest = nearest[:1024]
+    nearest = nearest[:example_limit]
     examples = examples[nearest]
     distances = distances[nearest]
     selected = [valid[i] for i in nearest]
     example_labels = np.array([row[1] for row in selected])
     labels = np.unique(example_labels)
     kernel = np.exp(-2 * np.maximum(2 - 2 * (examples @ examples.T), 0))
-    kernel.flat[::len(examples) + 1] += .01
+    kernel.flat[::len(examples) + 1] += regularization
     targets = (example_labels[:, None] == labels).astype("<f4")
     weights = np.linalg.solve(kernel, targets)
     scores = np.exp(-2 * distances) @ weights
@@ -214,7 +214,8 @@ class Library:
                     progress(start + len(batch), len(pending))
         return all_ok
 
-    def compare(self, image, use_public, progress, cancelled=lambda: False):
+    def compare(self, image, use_public, progress, cancelled=lambda: False, *,
+                use_feedback=True, example_limit=1024, regularization=.01):
         photo = describe(image)
         notice = ""
         if use_public and not self.fetch_examples(progress, cancelled):
@@ -222,9 +223,10 @@ class Library:
         with closing(connect(self.path)) as db:
             confirmed = db.execute("SELECT label FROM feedback WHERE key=?", (photo.key,)).fetchone()
             refs = db.execute("SELECT source, label, features, thumbnail FROM examples").fetchall() if use_public else []
-            refs.extend(db.execute(
-                "SELECT '', label, features, thumbnail FROM feedback WHERE key <> ?", (photo.key,),
-            ))
-        matches = rank_labels(photo, refs)
+            if use_feedback:
+                refs.extend(db.execute(
+                    "SELECT '', label, features, thumbnail FROM feedback WHERE key <> ?", (photo.key,),
+                ))
+        matches = rank_labels(photo, refs, example_limit=example_limit, regularization=regularization)
         return Comparison(photo, matches[0].label if matches else None, matches,
                           confirmed[0] if confirmed else None, notice)

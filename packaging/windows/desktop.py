@@ -11,11 +11,12 @@ from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
+from leafcheck.settings import AnalysisSettings, EXAMPLE_LIMITS, load_settings, save_settings
 
 DATA_DIRECTORY = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "LeafCheck"
 IMAGE_FILTER = "잎 사진 (*.jpg *.jpeg *.png *.webp)"
@@ -47,6 +48,14 @@ QPushButton:disabled, QPushButton#primary:disabled {
 QScrollArea { border: 0; background: #ffffff; }
 QWidget#result_content { background: #ffffff; }
 QFrame#evidence { background: #f1f6f1; border-radius: 7px; }
+QDialog#preferences { background: #edf2ed; }
+QListWidget#settings_navigation {
+    background: #e2ebe3; border: 0; border-radius: 10px; color: #214a38; padding: 7px;
+}
+QListWidget#settings_navigation::item { padding: 11px 9px; border-radius: 6px; }
+QListWidget#settings_navigation::item:selected { background: #25664c; color: white; }
+QPushButton#settings_button { background: #dcEEE0; border-color: #dcEEE0; font-weight: bold; }
+QPushButton#settings_button:hover { background: #c0dec9; }
 """
 
 
@@ -147,16 +156,20 @@ class Analysis(QThread):
     failed = Signal()
     fetching = Signal(int, int)
 
-    def __init__(self, library, image, use_public, parent):
+    def __init__(self, library, image, settings, parent):
         super().__init__(parent)
         self.library = library
         self.image = image
-        self.use_public = use_public
+        self.settings = settings
 
     def run(self):
         try:
-            result = self.library.compare(self.image, self.use_public, self.fetching.emit,
-                                          self.isInterruptionRequested)
+            result = self.library.compare(
+                self.image, self.settings.use_public, self.fetching.emit, self.isInterruptionRequested,
+                use_feedback=self.settings.use_feedback,
+                example_limit=self.settings.example_limit,
+                regularization=self.settings.regularization,
+            )
         except Exception:
             traceback.print_exc()
             self.failed.emit()
@@ -228,10 +241,126 @@ class FeedbackDialog(QDialog):
         super().accept()
 
 
+class SettingsDialog(QDialog):
+    def __init__(self, settings, path, parent):
+        super().__init__(parent)
+        self.path = path
+        self.setObjectName("preferences")
+        self.setWindowTitle("분석 설정")
+        self.setMinimumSize(580, 380)
+        self.resize(690, 410)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 17, 18, 15)
+        layout.setSpacing(12)
+        layout.addWidget(label("분석 설정", "heading"))
+        content = QHBoxLayout()
+        content.setSpacing(12)
+        layout.addLayout(content, 1)
+        navigation = QListWidget(objectName="settings_navigation")
+        navigation.setAccessibleName("설정 항목")
+        navigation.setFixedWidth(132)
+        navigation.addItems(["학습 자료", "분류기"])
+        content.addWidget(navigation)
+        pages = QStackedWidget()
+        content.addWidget(pages, 1)
+        pages.addWidget(self.sources_panel())
+        pages.addWidget(self.classifier_panel())
+        navigation.currentRowChanged.connect(pages.setCurrentIndex)
+        navigation.setCurrentRow(0)
+
+        self.error = wrapping(role="error")
+        self.error.hide()
+        layout.addWidget(self.error)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        reset = QPushButton("기본값 복원")
+        reset.clicked.connect(lambda: self.populate(AnalysisSettings()))
+        actions.addWidget(reset)
+        actions.addStretch()
+        cancel = QPushButton("취소")
+        cancel.clicked.connect(self.reject)
+        actions.addWidget(cancel)
+        self.save_button = QPushButton("저장", objectName="primary")
+        self.save_button.setDefault(True)
+        self.save_button.clicked.connect(self.accept)
+        actions.addWidget(self.save_button)
+        self.public.toggled.connect(self.validate_sources)
+        self.feedback.toggled.connect(self.validate_sources)
+        self.populate(settings)
+
+    def sources_panel(self):
+        card, layout = panel()
+        layout.addWidget(label("학습 자료", "heading"))
+        self.public = QCheckBox("PlantVillage 공개 사진")
+        layout.addWidget(self.public)
+        layout.addWidget(wrapping("첫 비교에서 참고 사진을 다운로드하고, 받은 사진은 이후에도 사용합니다.", "muted"))
+        layout.addSpacing(12)
+        self.feedback = QCheckBox("내가 확인한 사진 반영")
+        layout.addWidget(self.feedback)
+        layout.addWidget(wrapping("직접 확인하거나 정정한 사례를 새 사진을 분류할 때 사용합니다.", "muted"))
+        layout.addStretch(1)
+        return card
+
+    def classifier_panel(self):
+        card, layout = panel()
+        layout.addWidget(label("분류기", "heading"))
+        limit_label = label("최대 학습 사례")
+        self.limit = QComboBox()
+        self.limit.setAccessibleName("최대 학습 사례")
+        for count in EXAMPLE_LIMITS:
+            self.limit.addItem(f"{count:,}장", count)
+        limit_label.setBuddy(self.limit)
+        layout.addWidget(limit_label)
+        layout.addWidget(self.limit)
+        layout.addWidget(wrapping("올린 사진과 가까운 사례부터 선택합니다. 수를 줄이면 연산량이 줄어듭니다.", "muted"))
+        layout.addSpacing(6)
+        preset_label = label("정규화 강도")
+        self.preset = QComboBox()
+        self.preset.setAccessibleName("정규화 강도")
+        self.preset.addItem("기본", "balanced")
+        self.preset.addItem("강하게", "conservative")
+        preset_label.setBuddy(self.preset)
+        layout.addWidget(preset_label)
+        layout.addWidget(self.preset)
+        layout.addWidget(wrapping("강도를 높이면 일부 사례에 지나치게 맞춰지는 정도를 줄입니다.", "muted"))
+        layout.addStretch(1)
+        return card
+
+    def populate(self, settings):
+        self.public.setChecked(settings.use_public)
+        self.feedback.setChecked(settings.use_feedback)
+        self.limit.setCurrentIndex(self.limit.findData(settings.example_limit))
+        self.preset.setCurrentIndex(self.preset.findData(settings.preset))
+        self.validate_sources()
+
+    def validate_sources(self):
+        valid = self.public.isChecked() or self.feedback.isChecked()
+        self.save_button.setEnabled(valid)
+        self.error.setText("" if valid else "학습 자료를 하나 이상 선택하세요.")
+        self.error.setVisible(not valid)
+        return valid
+
+    def accept(self):
+        if not self.validate_sources():
+            return
+        settings = AnalysisSettings(self.public.isChecked(), self.feedback.isChecked(),
+                                    self.limit.currentData(), self.preset.currentData())
+        try:
+            save_settings(self.path, settings)
+        except OSError:
+            self.error.setText("설정을 저장할 수 없습니다. 쓰기 권한이나 저장 공간을 확인하세요.")
+            self.error.show()
+            return
+        self.settings = settings
+        super().accept()
+
+
 class LeafCheck(QMainWindow):
     def __init__(self, database=DATA_DIRECTORY / "reference-library-v1.sqlite3"):
         super().__init__()
         self.database = database
+        self.settings_path = self.database.with_name("analysis-settings.json")
+        self.settings = load_settings(self.settings_path)
         self.library = None
         self.image = None
         self.result = None
@@ -249,7 +378,13 @@ class LeafCheck(QMainWindow):
         layout.setContentsMargins(18, 16, 18, 12)
         layout.setSpacing(12)
         header, header_layout = panel("header")
-        header_layout.addWidget(label("LeafCheck", "title"))
+        brand = QHBoxLayout()
+        brand.addWidget(label("LeafCheck", "title"))
+        brand.addStretch()
+        self.settings_button = QPushButton("설정", objectName="settings_button")
+        self.settings_button.clicked.connect(self.open_settings)
+        brand.addWidget(self.settings_button)
+        header_layout.addLayout(brand)
         header_layout.addWidget(label("잎 사진을 참고 자료와 비교하고, 확인한 정답을 저장하세요.", "intro"))
         layout.addWidget(header)
         content = QHBoxLayout()
@@ -272,16 +407,33 @@ class LeafCheck(QMainWindow):
         self.open_button.setShortcut(QKeySequence.StandardKey.Open)
         self.open_button.clicked.connect(self.choose_photo)
         layout.addWidget(self.open_button)
-        self.public = QCheckBox("PlantVillage 공개 사진과 비교")
-        self.public.setChecked(True)
-        layout.addWidget(self.public)
-        layout.addWidget(wrapping("처음 비교할 때 인터넷으로 참고 사진을 받습니다. 입력한 사진은 PC에서 처리합니다.", "muted"))
+        self.sources = wrapping(role="muted")
+        layout.addWidget(self.sources)
+        self.update_sources()
         self.analyze = QPushButton("참고 사진 찾고 비교하기")
         self.analyze.setObjectName("primary")
         self.analyze.setEnabled(False)
         self.analyze.clicked.connect(self.start_analysis)
         layout.addWidget(self.analyze)
         return card
+
+    def update_sources(self):
+        names = []
+        if self.settings.use_public:
+            names.append("PlantVillage 공개 사진")
+        if self.settings.use_feedback:
+            names.append("내가 확인한 사진")
+        self.sources.setText("학습 자료  " + " · ".join(names))
+
+    def open_settings(self):
+        dialog = SettingsDialog(self.settings, self.settings_path, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or self.settings == dialog.settings:
+            return
+        self.settings = dialog.settings
+        self.update_sources()
+        self.clear_result()
+        self.message.setText("설정이 저장되었습니다. 사진을 선택한 뒤 비교하세요." if self.image is None
+                             else "설정이 저장되었습니다. 새 설정으로 다시 비교할 수 있습니다.")
 
     def result_panel(self):
         card, layout = panel()
@@ -383,7 +535,7 @@ class LeafCheck(QMainWindow):
         self.message.setText("참고 자료를 확인하고 있습니다…")
         self.open_button.setEnabled(False)
         self.analyze.setEnabled(False)
-        self.public.setEnabled(False)
+        self.settings_button.setEnabled(False)
         QTimer.singleShot(0, self.start_worker)
 
     def start_worker(self):
@@ -396,7 +548,7 @@ class LeafCheck(QMainWindow):
             self.analysis_failed()
             self.finish_analysis()
             return
-        self.worker = Analysis(self.library, self.image, self.public.isChecked(), self)
+        self.worker = Analysis(self.library, self.image, self.settings, self)
         self.worker.completed.connect(self.show_result)
         self.worker.failed.connect(self.analysis_failed)
         self.worker.fetching.connect(self.show_progress)
@@ -469,7 +621,7 @@ class LeafCheck(QMainWindow):
             self.close()
             return
         self.open_button.setEnabled(True)
-        self.public.setEnabled(True)
+        self.settings_button.setEnabled(True)
         self.analyze.setEnabled(self.image is not None)
 
     def closeEvent(self, event):

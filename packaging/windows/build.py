@@ -169,7 +169,8 @@ def build(output, go, makensis):
         shutil.copy2(HERE / "desktop.py", bundle)
         sources = bundle / "leafcheck"
         sources.mkdir()
-        for filename in ("__init__.py", "diseases.py", "images.py", "comparison.py", "reference_examples.tsv"):
+        for filename in ("__init__.py", "diseases.py", "images.py", "comparison.py",
+                         "settings.py", "reference_examples.tsv"):
             shutil.copy2(ROOT / "leafcheck" / filename, sources)
         shutil.copy2(HERE / "USAGE.txt", bundle)
         shutil.copytree(HERE / "licenses", bundle / "licenses")
