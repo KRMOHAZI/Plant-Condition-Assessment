@@ -446,8 +446,9 @@ class LeafCheck(QMainWindow):
         layout.addLayout(content, 1)
         content.addWidget(self.photo_panel(), 1)
         content.addWidget(self.result_panel(), 1)
-        self.chat = ChatPanel(self.database.with_name("ai-connection.json"), self)
+        self.chat = ChatPanel(self.database.with_name("Codex"), self)
         self.chat.dismissed.connect(lambda: self.chat_button.setChecked(False))
+        self.chat.shutdown_ready.connect(self.close)
         content.addWidget(self.chat, 1)
         self.chat.hide()
         self.statistics = wrapping("첫 분석에서 학습하고, 이후 분석에서는 저장한 모델을 사용합니다.", "muted")
@@ -694,13 +695,13 @@ class LeafCheck(QMainWindow):
         self.analyze.setEnabled(self.image is not None)
 
     def closeEvent(self, event):
-        if not self.open_button.isEnabled():
+        chat_stopped = self.chat.shutdown()
+        if not self.open_button.isEnabled() or not chat_stopped:
             self.close_when_finished = True
             if self.worker is not None:
                 self.worker.requestInterruption()
             event.ignore()
             return
-        self.chat.cancel()
         super().closeEvent(event)
 
 

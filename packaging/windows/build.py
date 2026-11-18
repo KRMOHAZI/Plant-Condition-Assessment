@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 INSTALLER_NAME = f"LeafCheck-Setup-{APP_VERSION}.exe"
 PYTHON_VERSION = "3.12.10"
 PYTHON_PACKAGE = (
@@ -91,8 +91,8 @@ def install_torch(runtime, work, wheel):
 
 
 def trim_qt(package):
-    # Keep the bindings used by the desktop, including Windows TLS for chat.
-    modules = {"Core", "Gui", "Network", "Widgets"}
+    # Keep the desktop bindings and Windows platform plugin.
+    modules = {"Core", "Gui", "Widgets"}
     for dll in package.glob("Qt6*.dll"):
         if dll.stem[3:] not in modules:
             dll.unlink()
@@ -106,9 +106,8 @@ def trim_qt(package):
         if path.is_dir():
             shutil.rmtree(path)
     plugins = package / "plugins"
-    retained = {"platforms/qwindows.dll", "tls/qschannelbackend.dll"}
     for plugin in plugins.rglob("*.dll"):
-        if plugin.relative_to(plugins).as_posix() not in retained:
+        if plugin.relative_to(plugins).as_posix() != "platforms/qwindows.dll":
             plugin.unlink()
 
 
@@ -195,7 +194,7 @@ def build(output, go, makensis, torch_wheel=None):
         sources = bundle / "leafcheck"
         sources.mkdir()
         for filename in ("__init__.py", "diseases.py", "images.py", "comparison.py",
-                         "settings.py", "desktop_model.py", "desktop_chat.py", "reference_examples.tsv"):
+                         "settings.py", "desktop_model.py", "desktop_chat.py", "codex_chat.py", "reference_examples.tsv"):
             shutil.copy2(ROOT / "leafcheck" / filename, sources)
         shutil.copy2(HERE / "USAGE.txt", bundle)
         shutil.copytree(HERE / "licenses", bundle / "licenses")

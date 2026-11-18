@@ -1,51 +1,12 @@
-"""A session-only chat panel for OpenAI-compatible AI servers."""
-
-import json
-from dataclasses import dataclass
+"""The LeafCheck chat panel backed by a ChatGPT account in official Codex."""
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
-from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
-)
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
-from leafcheck.settings import save_settings
+from leafcheck.codex_chat import CodexClient, CodexDownload
 
-MAX_RESPONSE = 1024 * 1024
 MAX_MESSAGE = 8000
-
-
-@dataclass(frozen=True)
-class Connection:
-    url: str = ""
-    model: str = ""
-
-    def endpoint(self):
-        url = QUrl(self.url, QUrl.ParsingMode.StrictMode)
-        local = url.host().lower() in {"localhost", "127.0.0.1", "::1"}
-        if (not url.isValid() or not url.host() or url.userInfo() or url.hasQuery() or url.hasFragment()
-                or (url.scheme() != "https" and not (local and url.scheme() == "http"))):
-            raise ValueError("HTTPS 주소를 입력하세요. 이 PC의 로컬 AI는 HTTP 주소도 사용할 수 있습니다.")
-        if not self.model:
-            raise ValueError("서버에서 사용할 모델 이름을 입력하세요.")
-        path = url.path().rstrip("/")
-        if not path.endswith("/chat/completions"):
-            url.setPath(path + "/chat/completions")
-        return url
-
-
-def load_connection(path):
-    try:
-        config = json.loads(path.read_text(encoding="utf-8"))
-        connection = Connection(config["url"], config["model"])
-        if isinstance(connection.url, str) and isinstance(connection.model, str):
-            connection.endpoint()
-            return connection
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return Connection()
 
 
 def text_label(text="", role="muted"):
@@ -55,82 +16,27 @@ def text_label(text="", role="muted"):
     return result
 
 
-class ConnectionDialog(QDialog):
-    def __init__(self, connection, key, path, parent):
-        super().__init__(parent, objectName="preferences")
-        self.path = path
-        self.setWindowTitle("AI 연결 설정")
-        self.resize(540, 285)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.addWidget(text_label("AI 연결 설정", "heading"))
-        layout.addWidget(text_label("OpenAI 호환 서버의 기본 URL과 모델 이름을 입력하세요.\n"
-                                    "예: https://api.openai.com/v1 또는 http://127.0.0.1:11434/v1"))
-        form = QFormLayout()
-        layout.addLayout(form)
-        self.url = QLineEdit(connection.url)
-        self.url.setPlaceholderText("https://api.openai.com/v1")
-        self.url.setMaxLength(500)
-        form.addRow("기본 URL", self.url)
-        self.model = QLineEdit(connection.model)
-        self.model.setMaxLength(200)
-        form.addRow("모델 이름", self.model)
-        self.key = QLineEdit(key)
-        self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("서버에 키가 필요한 경우 입력")
-        self.key.setMaxLength(2048)
-        form.addRow("API 키", self.key)
-        layout.addWidget(text_label("API 키는 앱을 닫을 때까지 이 세션에만 보관합니다."))
-        self.error = text_label(role="error")
-        self.error.hide()
-        layout.addWidget(self.error)
-        buttons = QDialogButtonBox()
-        if connection.url:
-            disconnect = buttons.addButton("연결 해제", QDialogButtonBox.ButtonRole.ResetRole)
-            disconnect.clicked.connect(lambda: self.store(Connection(), ""))
-        buttons.addButton("취소", QDialogButtonBox.ButtonRole.RejectRole)
-        buttons.addButton("저장", QDialogButtonBox.ButtonRole.AcceptRole).setObjectName("primary")
-        buttons.rejected.connect(self.reject)
-        buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
-
-    def accept(self):
-        connection = Connection(self.url.text().strip(), self.model.text().strip())
-        key = self.key.text().strip()
-        try:
-            connection.endpoint()
-            if any(not 33 <= ord(char) <= 126 for char in key):
-                raise ValueError("API 키에 공백이나 줄바꿈이 있는지 확인하세요.")
-        except ValueError as error:
-            self.error.setText(str(error))
-            self.error.show()
-            return
-        self.store(connection, key)
-
-    def store(self, connection, key):
-        try:
-            save_settings(self.path, connection)
-        except OSError:
-            self.error.setText("연결 설정을 저장할 수 없습니다. 폴더의 쓰기 권한을 확인하세요.")
-            self.error.show()
-            return
-        self.connection, self.api_key = connection, key
-        super().accept()
-
-
 class ChatPanel(QFrame):
     dismissed = Signal()
+    shutdown_ready = Signal()
 
-    def __init__(self, path, parent=None):
+    def __init__(self, directory, parent=None):
         super().__init__(parent, objectName="panel")
-        self.path = path
-        self.connection = load_connection(path)
-        self.key = ""
-        self.messages = []
-        self.reply = None
-        self.network = QNetworkAccessManager(self)
+        self.client = CodexClient(directory, self)
+        self.client.ready.connect(self.read_account)
+        self.client.failed.connect(self.connection_failed)
+        self.client.notification.connect(self.notification)
         self.deadline = QTimer(self, singleShot=True)
         self.deadline.timeout.connect(self.timeout)
+        self.downloader = None
+        self.closing = False
+        self.checked = False
+        self.connected = False
+        self.phase = "idle"
+        self.sign_in = False
+        self.login_id = None
+        self.thread_id = None
+        self.pending = None
         self.setMinimumWidth(300)
         self.setMaximumWidth(410)
 
@@ -139,16 +45,16 @@ class ChatPanel(QFrame):
         layout.setSpacing(8)
         title = QHBoxLayout()
         title.addWidget(text_label("AI 채팅", "heading"), 1)
-        self.configure = QPushButton("연결 설정")
-        self.configure.clicked.connect(self.open_settings)
-        title.addWidget(self.configure)
+        self.configure = QPushButton()
+        self.configure.clicked.connect(self.account_action)
         close = QPushButton("×", objectName="chat_close")
         close.setAccessibleName("AI 채팅 닫기")
         close.clicked.connect(self.dismissed)
         title.addWidget(close)
         layout.addLayout(title)
-        self.model_name = text_label()
-        layout.addWidget(self.model_name)
+        self.account = text_label()
+        layout.addWidget(self.account)
+        layout.addWidget(self.configure)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -186,37 +92,138 @@ class ChatPanel(QFrame):
         self.send_button.clicked.connect(self.send)
         actions.addWidget(self.send_button)
         layout.addLayout(actions)
-        layout.addWidget(text_label("메시지와 최근 대화는 연결한 AI 서버로 전송됩니다."))
+        layout.addWidget(text_label("대화는 이 ChatGPT 계정의 Codex로 전송됩니다."))
         self.update_connection()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.checked and self.client.executable.is_file():
+            self.checked = True
+            self.check_account(False)
+
     def update_connection(self):
-        self.model_name.setText(self.connection.model or "연결 정보 없음")
-        self.empty.setText("질문을 입력해 대화를 시작하세요." if self.connection.url
-                           else "연결 설정에서 AI 서버와 모델을 지정하세요.")
+        installed = self.client.executable.is_file()
+        self.account.setText("ChatGPT 계정 · 연결됨" if self.connected else "ChatGPT 계정 · 로그인 필요")
+        button = "로그아웃" if self.connected else "ChatGPT로 로그인"
+        if not installed:
+            button = "내려받고 ChatGPT로 로그인"
+        if self.login_id:
+            button = "로그인 취소"
+        self.configure.setText(button)
+        self.empty.setText("질문을 입력해 대화를 시작하세요." if self.connected
+                           else "브라우저에서 ChatGPT 계정으로 로그인하면 여기서 대화할 수 있습니다.")
         self.update_buttons()
 
     def update_buttons(self):
-        idle = self.reply is None
-        self.configure.setEnabled(idle)
-        self.composer.setEnabled(idle and bool(self.connection.url))
-        self.send_button.setEnabled(idle and bool(self.connection.url and self.composer.toPlainText().strip()))
-        self.restart.setEnabled(idle and bool(self.messages))
+        idle = self.phase == "idle"
+        can_chat = idle and self.connected
+        self.configure.setEnabled(idle or bool(self.login_id))
+        self.composer.setEnabled(can_chat)
+        self.send_button.setEnabled(can_chat and bool(self.composer.toPlainText().strip()))
+        self.restart.setEnabled(can_chat and self.bubbles.count() > 1)
 
     def clear(self):
-        self.messages.clear()
+        self.thread_id = None
         while self.bubbles.count() > 1:
             self.bubbles.takeAt(1).widget().deleteLater()
         self.empty.show()
-        self.status.hide()
+        self.show_status("")
         self.update_buttons()
 
-    def open_settings(self):
-        dialog = ConnectionDialog(self.connection, self.key, self.path, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+    def account_action(self):
+        if self.login_id:
+            self.client.stop()
+            self.connection_failed("로그인을 취소했습니다.")
+        elif self.connected:
+            self.phase = "logout"
+            self.deadline.start(30000)
+            self.update_buttons()
+            self.client.request("account/logout", {}, self.logged_out)
+        elif self.client.executable.is_file():
+            self.check_account(True)
+        else:
+            self.phase = "download"
+            self.update_buttons()
+            self.show_status("공식 Codex 파일을 내려받는 중…")
+            self.downloader = CodexDownload(self.client.runtime, self)
+            self.downloader.progress.connect(self.download_progress)
+            self.downloader.finished.connect(self.download_finished)
+            self.downloader.start()
+
+    def download_progress(self, done, total):
+        count = f"{done // 1048576}/{total // 1048576} MB" if total else f"{done // 1048576} MB"
+        self.show_status(f"Codex 다운로드 · {count}")
+
+    def download_finished(self):
+        worker, self.downloader = self.downloader, None
+        worker.deleteLater()
+        if self.closing:
+            self.shutdown_ready.emit()
+        elif not worker.error and self.client.executable.is_file():
+            self.check_account(True)
+        else:
+            self.connection_failed(worker.error or "Codex 설치를 완료하지 못했습니다. 다시 시도하세요.")
+
+    def check_account(self, sign_in):
+        self.phase = "checking"
+        self.sign_in = sign_in
+        self.show_status("Codex 계정 상태를 확인하는 중…")
+        self.update_buttons()
+        self.deadline.start(30000)
+        self.client.start()
+
+    def read_account(self):
+        self.client.request("account/read", {"refreshToken": False}, self.account_read)
+
+    def account_read(self, result):
+        if result is None:
+            self.connection_failed("ChatGPT 계정 상태를 확인할 수 없습니다. 다시 시도하세요.")
             return
-        if (self.connection, self.key) != (dialog.connection, dialog.api_key):
-            self.connection, self.key = dialog.connection, dialog.api_key
-            self.clear()
+        account = result.get("account") or {}
+        self.connected = account.get("type") == "chatgpt"
+        if self.connected or not self.sign_in:
+            self.deadline.stop()
+            self.phase = "idle"
+            self.show_status("")
+            self.update_connection()
+        else:
+            self.sign_in = False
+            self.phase = "login"
+            self.client.request("account/login/start", {"type": "chatgpt"}, self.open_browser)
+
+    def open_browser(self, result):
+        url = QUrl((result or {}).get("authUrl", ""), QUrl.ParsingMode.StrictMode)
+        login = (result or {}).get("loginId")
+        if not (login and url.isValid() and url.scheme() == "https" and url.host() == "auth.openai.com"
+                and not url.userInfo() and QDesktopServices.openUrl(url)):
+            self.client.stop()
+            self.connection_failed("공식 로그인 페이지를 열 수 없습니다. 기본 브라우저를 확인하세요.")
+            return
+        self.login_id = login
+        self.deadline.start(300000)
+        self.show_status("브라우저에서 로그인을 완료하세요.")
+        self.update_connection()
+
+    def logged_out(self, result):
+        if result is None:
+            self.connection_failed("로그아웃 여부를 확인할 수 없습니다. 계정 상태를 다시 확인하세요.")
+            return
+        self.connected = False
+        self.deadline.stop()
+        self.phase = "idle"
+        self.clear()
+        self.update_connection()
+
+    def connection_failed(self, error):
+        self.deadline.stop()
+        self.client.stop()
+        self.login_id = None
+        self.connected = False
+        self.phase = "idle"
+        if self.pending is not None:
+            self.restore_prompt()
+        self.clear()
+        self.show_status(error)
         self.update_connection()
 
     def bubble(self, text, user=False):
@@ -237,84 +244,82 @@ class ChatPanel(QFrame):
         if len(message) > MAX_MESSAGE:
             self.show_status(f"메시지를 {MAX_MESSAGE:,}자 이내로 줄여 주세요.")
             return
-        self.prompt = {"role": "user", "content": message}
-        payload = json.dumps({"model": self.connection.model, "stream": False,
-                              "messages": [*self.messages[-12:], self.prompt]}, ensure_ascii=False).encode()
-        request = QNetworkRequest(self.connection.endpoint())
-        request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
-        request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
-                             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
-        if self.key:
-            request.setRawHeader(b"Authorization", f"Bearer {self.key}".encode("ascii"))
+        self.phase = "turn"
+        self.prompt = message
+        self.answer = ""
         self.pending = self.bubble(message, user=True)
-        self.response = bytearray()
-        self.failure = ""
-        self.reply = self.network.post(request, payload)
-        self.reply.setReadBufferSize(MAX_RESPONSE + 1)
-        self.reply.readyRead.connect(self.receive)
-        self.reply.finished.connect(self.finish)
-        self.deadline.start(45000)
         self.composer.clear()
         self.update_buttons()
         self.show_status("답변을 기다리는 중…")
-
-    def timeout(self):
-        self.failure = "응답 시간이 초과되었습니다. 잠시 후 다시 보내세요."
-        self.reply.abort()
-
-    def receive(self):
-        self.response.extend(self.reply.read(MAX_RESPONSE + 1 - len(self.response)))
-        if len(self.response) > MAX_RESPONSE and not self.failure:
-            self.failure = "서버 응답이 너무 큽니다. 더 짧은 답변을 요청해 주세요."
-            self.reply.abort()
-
-    def finish(self):
-        self.deadline.stop()
-        reply = self.reply
-        if reply.bytesAvailable() and not self.failure:
-            self.response.extend(reply.read(MAX_RESPONSE + 1 - len(self.response)))
-        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-        error = self.failure
-        if not error and len(self.response) > MAX_RESPONSE:
-            error = "서버 응답이 너무 큽니다. 더 짧은 답변을 요청해 주세요."
-        if not error:
-            if status in (401, 403):
-                error = "API 키와 모델 접근 권한을 확인하세요."
-            elif status == 404:
-                error = "서버의 기본 URL과 모델 이름을 확인하세요."
-            elif status == 429:
-                error = "서버의 요청 한도 또는 사용량 한도에 도달했습니다."
-            elif status and not 200 <= status < 300:
-                error = f"서버가 요청을 처리하지 못했습니다 (HTTP {status})."
-            elif reply.error() != QNetworkReply.NetworkError.NoError:
-                error = "AI 서버에 연결할 수 없습니다. 주소와 네트워크를 확인하세요."
-        if not error:
-            try:
-                answer = json.loads(self.response)["choices"][0]["message"]["content"]
-                if not isinstance(answer, str) or not answer.strip():
-                    raise ValueError
-            except (ValueError, KeyError, IndexError, TypeError):
-                error = "텍스트 답변을 받지 못했습니다. OpenAI 호환 채팅 모델인지 확인하세요."
-
-        self.reply = None
-        reply.deleteLater()
-        if error:
-            self.bubbles.removeWidget(self.pending)
-            self.pending.deleteLater()
-            self.composer.setPlainText(self.prompt["content"])
-            self.empty.setVisible(not self.messages)
+        self.deadline.start(180000)
+        if self.thread_id:
+            self.start_turn()
         else:
-            self.messages = [*self.messages[-10:], self.prompt, {"role": "assistant", "content": answer}]
-            self.bubble(answer)
+            self.client.request("thread/start", {
+                "ephemeral": True, "sandbox": "read-only", "approvalPolicy": "never",
+                "baseInstructions": "You are the text chat assistant in LeafCheck. Answer the user's questions "
+                                    "in their language. You have no access to their photos or local analysis results.",
+            }, self.thread_started)
+
+    def thread_started(self, result):
+        self.thread_id = ((result or {}).get("thread") or {}).get("id")
+        if self.thread_id:
+            self.start_turn()
+        else:
+            self.finish_turn(False)
+
+    def start_turn(self):
+        self.client.request("turn/start", {"threadId": self.thread_id,
+                            "input": [{"type": "text", "text": self.prompt, "text_elements": []}]}, self.turn_started)
+
+    def turn_started(self, result):
+        if result is None:
+            self.finish_turn(False)
+
+    def notification(self, method, params):
+        if method == "account/login/completed" and self.login_id and params.get("loginId") == self.login_id:
+            self.login_id = None
+            if params.get("success"):
+                self.check_account(False)
+            else:
+                self.connection_failed("ChatGPT 로그인이 완료되지 않았습니다. 다시 시도하세요.")
+        elif self.phase == "turn" and params.get("threadId") == self.thread_id:
+            if method == "item/completed":
+                item = params.get("item") or {}
+                if item.get("type") == "agentMessage" and isinstance(item.get("text"), str):
+                    self.answer = item["text"]
+            elif method == "turn/completed":
+                self.finish_turn((params.get("turn") or {}).get("status") == "completed")
+
+    def restore_prompt(self):
+        self.bubbles.removeWidget(self.pending)
+        self.pending.deleteLater()
+        self.pending = None
+        self.composer.setPlainText(self.prompt)
+        self.empty.setVisible(self.bubbles.count() == 1)
+
+    def finish_turn(self, success):
+        self.deadline.stop()
+        self.phase = "idle"
+        if success and self.answer.strip():
+            self.bubble(self.answer)
+            self.pending = None
+            self.show_status("")
+        else:
+            self.restore_prompt()
+            self.thread_id = None
+            self.show_status("답변을 받지 못했습니다. 계정의 Codex 이용 상태를 확인한 뒤 다시 보내세요.")
         self.update_buttons()
-        self.show_status(error)
         self.composer.setFocus()
 
-    def cancel(self):
-        if self.reply is not None:
-            self.deadline.stop()
-            self.reply.finished.disconnect(self.finish)
-            self.reply.readyRead.disconnect(self.receive)
-            self.reply.abort()
-            self.reply.deleteLater()
-            self.reply = None
+    def timeout(self):
+        self.connection_failed("응답 시간이 초과되었습니다. 계정 연결을 다시 시도하세요.")
+
+    def shutdown(self):
+        self.closing = True
+        self.deadline.stop()
+        self.client.stop()
+        if self.downloader is not None:
+            self.downloader.requestInterruption()
+            return False
+        return True
