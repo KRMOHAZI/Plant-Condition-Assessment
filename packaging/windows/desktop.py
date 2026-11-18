@@ -7,14 +7,15 @@ from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from leafcheck.desktop_chat import ChatPanel
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
 from leafcheck.settings import AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 
@@ -62,6 +63,19 @@ QListWidget#settings_navigation::item { padding: 11px 9px; border-radius: 6px; }
 QListWidget#settings_navigation::item:selected { background: #25664c; color: white; }
 QPushButton#settings_button { background: #dcEEE0; border-color: #dcEEE0; font-weight: bold; }
 QPushButton#settings_button:hover { background: #c0dec9; }
+QPushButton#chat_toggle { background: #dcEEE0; border-color: #dcEEE0; font-weight: bold; }
+QPushButton#chat_toggle:hover, QPushButton#chat_toggle:checked { background: #c0dec9; }
+QPushButton#chat_close { padding: 1px 8px; font-size: 19px; }
+QWidget#chat_history { background: #f1f6f1; }
+QLabel#chat_question, QLabel#chat_answer {
+    padding: 9px; border: 1px solid #d7e3d9; border-radius: 8px; background: #ffffff;
+}
+QLabel#chat_question { background: #dceee0; border-color: #c0dec9; }
+QLineEdit, QPlainTextEdit#chat_input {
+    padding: 6px; background: #ffffff; color: #1c342c; border: 1px solid #9cb7a7; border-radius: 6px;
+    selection-background-color: #25664c; selection-color: #ffffff; placeholder-text-color: #546c60;
+}
+QLineEdit:focus, QPlainTextEdit#chat_input:focus { border-color: #25664c; }
 """
 
 
@@ -110,6 +124,28 @@ def window_icon():
     painter.translate(QPoint(25, 23))
     painter.rotate(36)
     painter.drawEllipse(-8, -15, 16, 29)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def chat_icon():
+    pixmap = QPixmap(20, 20)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#21563f"))
+    bubble = QPainterPath()
+    bubble.addRoundedRect(QRectF(1, 2, 18, 12), 4, 4)
+    tail = QPainterPath()
+    tail.moveTo(5, 12)
+    tail.lineTo(5, 18)
+    tail.lineTo(11, 12)
+    tail.closeSubpath()
+    painter.drawPath(bubble.united(tail))
+    painter.setBrush(QColor("#ffffff"))
+    for x in (5, 10, 15):
+        painter.drawEllipse(QPoint(x, 8), 1, 1)
     painter.end()
     return QIcon(pixmap)
 
@@ -395,6 +431,10 @@ class LeafCheck(QMainWindow):
         brand = QHBoxLayout()
         brand.addWidget(label("LeafCheck", "title"))
         brand.addStretch()
+        self.chat_button = QPushButton(chat_icon(), "AI 채팅", objectName="chat_toggle")
+        self.chat_button.setCheckable(True)
+        self.chat_button.toggled.connect(self.toggle_chat)
+        brand.addWidget(self.chat_button)
         self.settings_button = QPushButton("설정", objectName="settings_button")
         self.settings_button.clicked.connect(self.open_settings)
         brand.addWidget(self.settings_button)
@@ -406,8 +446,17 @@ class LeafCheck(QMainWindow):
         layout.addLayout(content, 1)
         content.addWidget(self.photo_panel(), 1)
         content.addWidget(self.result_panel(), 1)
+        self.chat = ChatPanel(self.database.with_name("ai-connection.json"), self)
+        self.chat.dismissed.connect(lambda: self.chat_button.setChecked(False))
+        content.addWidget(self.chat, 1)
+        self.chat.hide()
         self.statistics = wrapping("첫 분석에서 학습하고, 이후 분석에서는 저장한 모델을 사용합니다.", "muted")
         layout.addWidget(self.statistics)
+
+    def toggle_chat(self, opened):
+        self.chat.setVisible(opened)
+        if opened and self.chat.composer.isEnabled():
+            self.chat.composer.setFocus()
 
     def photo_panel(self):
         card, layout = panel()
@@ -651,6 +700,7 @@ class LeafCheck(QMainWindow):
                 self.worker.requestInterruption()
             event.ignore()
             return
+        self.chat.cancel()
         super().closeEvent(event)
 
 

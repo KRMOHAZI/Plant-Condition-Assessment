@@ -6,7 +6,7 @@
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.2.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.2.0.exe)
+[LeafCheck-Setup-1.3.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.3.0.exe)
 
 Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
@@ -36,6 +36,14 @@ python packaging/windows/build.py
 출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올린 뒤 이 README의 다운로드 이름과 링크를 갱신합니다.
 
 아래 CNN 및 MobileNetV2 학습 절차는 Streamlit에서 모델을 비교하는 실험에 사용합니다.
+
+### Windows 앱에서 외부 AI 채팅
+
+1. 앱 상단의 말풍선 **AI 채팅**을 눌러 오른쪽 패널을 엽니다.
+2. **연결 설정**에서 OpenAI 호환 서버의 기본 URL, 모델 이름, 필요한 경우 API 키를 입력하고 저장합니다. OpenAI API 주소는 `https://api.openai.com/v1`입니다. 이 PC에서 Ollama를 실행한다면 `http://127.0.0.1:11434/v1`과 설치한 모델 이름을 입력합니다.
+3. 질문을 입력하고 **보내기** 또는 `Ctrl+Enter`를 누릅니다. **새 대화**를 누르면 이전 대화가 지워집니다.
+
+보내기를 누르면 입력한 질문과 최근 대화가 지정한 AI 서버로 전달됩니다. 사진과 CNN 분석 결과는 자동으로 첨부되지 않습니다. URL과 모델 이름은 저장되며, API 키와 대화 내용은 앱을 닫을 때 지워집니다.
 
 ### 개발 환경 설치
 
