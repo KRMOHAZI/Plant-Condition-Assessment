@@ -6,7 +6,7 @@
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.6.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.6.0.exe)
+[LeafCheck-Setup-1.7.0.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.7.0.exe)
 
 Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 

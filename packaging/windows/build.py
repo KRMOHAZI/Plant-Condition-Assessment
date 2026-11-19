@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 INSTALLER_NAME = f"LeafCheck-Setup-{APP_VERSION}.exe"
 PYTHON_VERSION = "3.12.10"
 PYTHON_PACKAGE = (
