@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from leafcheck.devices import DEVICE_LABELS
+
 EXAMPLE_LIMITS = (256, 512, 1024)
 EPOCHS = (12, 24, 36)
 WEIGHT_DECAY = {"balanced": .0005, "conservative": .01}
@@ -17,6 +19,7 @@ class AnalysisSettings:
     example_limit: int = 1024
     preset: str = "balanced"
     epochs: int = 24
+    device: str = "cpu"
 
     @property
     def weight_decay(self):
@@ -36,6 +39,7 @@ def load_settings(path):
     count = saved.get("example_limit")
     epochs = saved.get("epochs")
     preset = saved.get("preset")
+    device = saved.get("device")
     public = public if type(public) is bool else defaults.use_public
     feedback = feedback if type(feedback) is bool else defaults.use_feedback
     if not (public or feedback):
@@ -46,6 +50,7 @@ def load_settings(path):
         example_limit=count if type(count) is int and count in EXAMPLE_LIMITS else defaults.example_limit,
         preset=preset if isinstance(preset, str) and preset in WEIGHT_DECAY else defaults.preset,
         epochs=epochs if type(epochs) is int and epochs in EPOCHS else defaults.epochs,
+        device=device if isinstance(device, str) and device in DEVICE_LABELS else defaults.device,
     )
 
 

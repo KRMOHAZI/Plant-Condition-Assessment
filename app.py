@@ -9,24 +9,30 @@ from collections import defaultdict
 from html import escape
 from io import BytesIO
 from pathlib import Path
+from zipfile import BadZipFile
 
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
 from leafcheck import MODEL_NAMES
+from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE, should_abstain
+from leafcheck.devices import DEVICE_LABELS, cuda_available
 from leafcheck.diseases import (
     TOMATO_DISEASES, condition_name, display_name, health_status, label_parts, plant_name,
 )
-from leafcheck.images import read_image
+from leafcheck.images import PHOTO_QUALITY_MESSAGES, photo_quality_issue, read_image
 
 ROOT = Path(__file__).resolve().parent
 ARTIFACTS = Path(os.environ.get("LEAFCHECK_ARTIFACTS", ROOT / "artifacts"))
+FIELD_REPORT = Path(os.environ.get("LEAFCHECK_FIELD_REPORT", ARTIFACTS / "field-eval.json"))
+INPUT_PROFILE = ARTIFACTS / "input-profile.npz"
+INPUT_ENCODER = ARTIFACTS / "mobilenet_v2/model.pt"
 SAMPLES = Path(os.environ.get("LEAFCHECK_SAMPLES", ROOT / "data/plantvillage/test"))
 STYLE = ROOT / "assets/style.css"
 
 
 @st.cache_resource
-def load_predictor(path, revision):
+def load_predictor(path, revision, device="cpu"):
     if path.suffix == ".onnx":
         from leafcheck.onnx_predictor import OnnxPredictor
 
@@ -37,7 +43,14 @@ def load_predictor(path, revision):
     from leafcheck.model import Predictor
 
     torch.set_num_threads(min(4, torch.get_num_threads()))
-    return Predictor.from_checkpoint(path)
+    return Predictor.from_checkpoint(path, device)
+
+
+@st.cache_resource
+def load_input_detector(profile, encoder, revisions):
+    from leafcheck.input_detection import InputDetector
+
+    return InputDetector(encoder).load(profile)
 
 
 @st.cache_data
@@ -95,6 +108,9 @@ def choose_sample(sample=None):
 
 def show_prediction(label_scores):
     label, score = label_scores[0]
+    if should_abstain(score):
+        st.warning(f"**{ABSTAIN_TITLE}**\n\n{RETAKE_MESSAGE}")
+        return
     disease = TOMATO_DISEASES.get(label)
     status = health_status(label)
     st.html(f"""
@@ -104,8 +120,6 @@ def show_prediction(label_scores):
       <span>{score:.1%} <small>모델 점수</small></span>
     </div>
     """)
-    if score < 0.6:
-        st.warning("여러 범주에 점수가 분산되어 있습니다. 잎 한 장이 선명하게 보이는 사진으로 다시 시도해 보세요.")
     st.markdown("#### 모델 점수 분포")
     for result_label, probability in label_scores[:5]:
         st.progress(probability, text=f"{display_name(result_label)} · {probability:.1%}")
@@ -132,16 +146,29 @@ def diagnosis(reports):
                     available[model] = path
                     break
         model, revision, predictor = None, None, None
+        device = "cpu"
         if available:
             preferred = max(available, key=lambda item: reports.get(item, {}).get("validation_macro_f1", -1))
             model = st.selectbox("분석 모델", list(available), index=list(available).index(preferred),
                                  format_func=MODEL_NAMES.get)
             try:
-                revision = available[model].stat().st_mtime_ns
-                predictor = load_predictor(available[model], revision)
+                path = available[model]
+                is_onnx = path.suffix == ".onnx"
+                gpu_available = not is_onnx and cuda_available()
+                device = st.selectbox("실행 장치", list(DEVICE_LABELS) if gpu_available else ["cpu"],
+                                      format_func=DEVICE_LABELS.get, disabled=not gpu_available)
+                if is_onnx:
+                    st.caption("ONNX 모델은 CPU에서 실행됩니다.")
+                elif not gpu_available:
+                    st.caption("GPU를 사용하려면 NVIDIA 드라이버와 CUDA 지원 PyTorch가 필요합니다.")
+                revision = path.stat().st_mtime_ns
+                predictor = load_predictor(path, revision, device)
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, EOFError, ImportError,
                     pickle.UnpicklingError):
-                st.error("모델을 읽을 수 없습니다. 학습 결과 파일을 확인해 주세요.")
+                if device == "cuda":
+                    st.error("GPU에서 모델을 불러올 수 없습니다. CUDA 환경을 확인하거나 CPU를 선택하세요.")
+                else:
+                    st.error("모델을 읽을 수 없습니다. 학습 결과 파일을 확인해 주세요.")
         else:
             st.info("학습된 모델이 필요합니다. 저장소에서 `python -m leafcheck.train`을 실행해 주세요.")
 
@@ -173,11 +200,26 @@ def diagnosis(reports):
         except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
             st.error("이미지를 읽을 수 없습니다. 2,500만 픽셀 이하의 JPG, PNG 또는 WEBP 파일을 선택하세요.")
 
-        signature = (digest, model, revision)
-        if st.button("잎 사진 분석", type="primary", width="stretch", disabled=image is None or predictor is None):
+        quality_issue = photo_quality_issue(image) if image is not None else None
+        profile_revisions = tuple(path.stat().st_mtime_ns if path.is_file() else None
+                                  for path in (INPUT_PROFILE, INPUT_ENCODER))
+        signature = (digest, model, revision, device, profile_revisions)
+        if st.button("잎 사진 분석", type="primary", width="stretch",
+                     disabled=image is None or predictor is None or quality_issue is not None):
             try:
                 with st.spinner("잎 사진을 분석하고 있습니다."):
-                    st.session_state.prediction = (signature, predictor.predict(image))
+                    rejected = False
+                    if profile_revisions[0] is not None:
+                        try:
+                            detector = load_input_detector(INPUT_PROFILE, INPUT_ENCODER, profile_revisions)
+                            if detector.labels == set(labels):
+                                rejected = detector.rejects(image)
+                            else:
+                                st.warning("이 모델과 일치하는 미지원 입력 검사 기준이 없습니다.")
+                        except (OSError, ValueError, RuntimeError, ImportError, KeyError, EOFError, BadZipFile):
+                            st.warning("미지원 입력 검사 기준을 불러오지 못했습니다.")
+                    scores = None if rejected else predictor.predict(image)
+                    st.session_state.prediction = (signature, scores)
             except (OSError, RuntimeError, ValueError):
                 st.session_state.pop("prediction", None)
                 st.error("모델을 읽거나 실행할 수 없습니다. 학습 결과 파일을 확인해 주세요.")
@@ -193,8 +235,14 @@ def diagnosis(reports):
             preview.thumbnail((600, 350))
             st.image(preview, caption="입력 이미지")
         result = st.session_state.get("prediction")
-        if image is not None and result is not None and result[0] == signature:
-            show_prediction(result[1])
+        if quality_issue:
+            st.warning(f"**사진 품질 확인**\n\n{PHOTO_QUALITY_MESSAGES[quality_issue]}")
+        elif image is not None and result is not None and result[0] == signature:
+            if result[1] is None:
+                st.warning("**미지원 입력 의심**\n\n지원 범주의 참고 사진과 차이가 큽니다. "
+                           "지원 식물의 잎 한 장이 화면을 채우게 다시 찍어 주세요.")
+            else:
+                show_prediction(result[1])
         elif image is not None:
             st.info("사진이 준비됐습니다. 사진 입력 영역에서 **잎 사진 분석**을 누르세요.")
         else:
@@ -207,15 +255,46 @@ def diagnosis(reports):
             """)
 
 
+def decision_columns(counts):
+    if counts is None:
+        return {"판별률": "미측정", "판별 정확도": "미측정"}
+    total, judged, correct = counts["total"], counts["judged"], counts["correct"]
+    return {
+        "판별률": f"{judged / total:.1%} ({judged}/{total})" if total else "평가 사진 없음",
+        "판별 정확도": f"{correct / judged:.1%} ({correct}/{judged})" if judged else "판별 0건",
+    }
+
+
+def field_performance():
+    if not FIELD_REPORT.is_file():
+        return
+    st.markdown("### 현장 사진 평가")
+    try:
+        report = json.loads(FIELD_REPORT.read_text(encoding="utf-8"))
+        rows = [{
+            "모델": MODEL_NAMES[key],
+            "보류 적용 전 정확도": f"{result['accuracy']:.2%}",
+            **decision_columns(result.get("decision")),
+        } for key, result in report["models"].items()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        st.warning("현장 사진 평가 파일을 읽을 수 없습니다.")
+        return
+    st.dataframe(rows, hide_index=True, width="stretch")
+
+
 def performance(reports):
     st.markdown("### CNN과 MobileNetV2 비교")
+    st.caption("판별률은 전체 평가 사진 중 품질 검사와 모델 점수 기준을 모두 통과한 비율입니다. "
+               "판별 정확도는 해당 사진 중 정답을 맞힌 비율입니다. 이 지표에는 미지원 입력 검사를 반영하지 않습니다.")
     if not reports:
         st.info("학습을 실행하면 정확도, Macro F1, 혼동 행렬이 여기에 표시됩니다.")
+        field_performance()
         return
     rows = [{
         "모델": MODEL_NAMES[key],
-        "정확도": f"{report['test_accuracy']:.2%}",
+        "보류 적용 전 정확도": f"{report['test_accuracy']:.2%}",
         "Macro F1": f"{report['test_macro_f1']:.4f}",
+        **decision_columns(report.get("test_decision")),
         "테스트 이미지": report["split_sizes"]["test"],
         "파라미터": f"{report['parameters']:,}",
         "초기화": report["initialization"],
@@ -244,6 +323,7 @@ def performance(reports):
         "F1": f"{report['classification_report'][label]['f1-score']:.3f}",
         "이미지 수": int(report["classification_report"][label]["support"]),
     } for label in report["labels"]], hide_index=True, width="stretch")
+    field_performance()
 
 
 def main():

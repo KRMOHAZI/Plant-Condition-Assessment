@@ -13,6 +13,7 @@ from urllib.request import urlopen
 import numpy as np
 from PIL import Image
 
+from leafcheck.decision import should_abstain
 from leafcheck.images import read_image
 
 MANIFEST = Path(__file__).with_name("reference_examples.tsv")
@@ -62,6 +63,7 @@ class Comparison:
     confirmed: str | None
     notice: str
     box: tuple[float, float, float, float] | None = None
+    abstained: bool = False
 
 
 @dataclass(frozen=True)
@@ -260,5 +262,7 @@ class Library:
         from leafcheck.desktop_model import prediction_with_box
 
         predictions, box = prediction_with_box(model, labels, image)
+        if should_abstain(predictions[0][1]):
+            return Comparison(photo, None, [], None, notice, abstained=True)
         matches = reference_matches(photo, examples, predictions)
         return Comparison(photo, matches[0].label, matches, None, notice, box)

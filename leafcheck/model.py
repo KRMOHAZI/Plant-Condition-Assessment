@@ -9,6 +9,9 @@ from torch import nn
 from torchvision import models, transforms
 
 from leafcheck import MODEL_NAMES
+from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE, should_abstain
+from leafcheck.devices import DeviceUnavailableError, resolve_device
+from leafcheck.diseases import display_name
 from leafcheck.images import read_image
 
 
@@ -70,18 +73,21 @@ class Predictor:
     transform: transforms.Compose
 
     @classmethod
-    def from_checkpoint(cls, path):
+    def from_checkpoint(cls, path, device="cpu"):
+        device = resolve_device(device)
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         if checkpoint.get("format_version") != 1:
             raise ValueError("Unsupported checkpoint format.")
         labels = checkpoint["labels"]
         model = build_model(checkpoint["architecture"], len(labels))
         model.load_state_dict(checkpoint["state_dict"])
-        return cls(model.eval(), labels, image_transform(checkpoint["image_size"]))
+        return cls(model.to(device).eval(), labels, image_transform(checkpoint["image_size"]))
 
     @torch.inference_mode()
     def predict(self, image):
-        scores = self.model(self.transform(image).unsqueeze(0)).softmax(dim=1)[0]
+        device = next(self.model.parameters()).device
+        batch = self.transform(image).unsqueeze(0).to(device)
+        scores = self.model(batch).softmax(dim=1)[0].cpu()
         return [
             (self.labels[index], float(scores[index]))
             for index in scores.argsort(descending=True).tolist()
@@ -92,9 +98,24 @@ def main():
     parser = argparse.ArgumentParser(description="Predict the class of a leaf photo.")
     parser.add_argument("image")
     parser.add_argument("--checkpoint", default="artifacts/mobilenet_v2/model.pt")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="cpu",
+                        help="Inference device (default: cpu).")
+    parser.add_argument("--raw-labels", action="store_true", help="Output raw scores with original checkpoint labels.")
     args = parser.parse_args()
-    predictor = Predictor.from_checkpoint(args.checkpoint)
-    print(json.dumps(dict(predictor.predict(read_image(args.image))), indent=2))
+    try:
+        predictor = Predictor.from_checkpoint(args.checkpoint, args.device)
+    except DeviceUnavailableError as error:
+        parser.error(str(error))
+    predictions = predictor.predict(read_image(args.image))
+    scores = dict(predictions)
+    if not args.raw_labels and should_abstain(predictions[0][1]):
+        scores = {"status": "abstained", "title": ABSTAIN_TITLE, "message": RETAKE_MESSAGE}
+    elif not args.raw_labels:
+        names = [display_name(label) for label in scores]
+        # A custom label can share a display name. Preserve every score in JSON.
+        if len(set(names)) == len(names):
+            scores = dict(zip(names, scores.values()))
+    print(json.dumps(scores, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

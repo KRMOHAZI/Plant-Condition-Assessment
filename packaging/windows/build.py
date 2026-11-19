@@ -193,7 +193,7 @@ def build(output, go, makensis, torch_wheel=None):
         shutil.copy2(HERE / "desktop.py", bundle)
         sources = bundle / "leafcheck"
         sources.mkdir()
-        for filename in ("__init__.py", "diseases.py", "images.py", "comparison.py",
+        for filename in ("__init__.py", "decision.py", "devices.py", "diseases.py", "images.py", "comparison.py",
                          "settings.py", "desktop_model.py", "desktop_chat.py", "codex_chat.py",
                          "reference_examples.tsv", "online_training_examples.tsv"):
             shutil.copy2(ROOT / "leafcheck" / filename, sources)

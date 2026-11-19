@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 import torch
 from torch import nn
 
+from leafcheck.devices import resolve_device
 from leafcheck.images import read_image
 
 SIZE = 64
@@ -57,7 +58,8 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
     if len(labels) < 2 or cancelled():
         return None, labels
 
-    # Make the cache depend on the exact training images and their confirmed labels.
+    device = resolve_device(settings.device)
+    # Keep weights reusable across devices for the same data and training settings.
     fingerprint = sha256(f"{MODEL_VERSION}:{settings.epochs}:{settings.weight_decay}".encode())
     for _, label, _, thumbnail in examples:
         fingerprint.update(label.encode())
@@ -65,8 +67,11 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
     cache_key = fingerprint.hexdigest()
     sources = [settings.use_public, settings.use_feedback]
     torch.set_num_threads(min(torch.get_num_threads(), 4))
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(42)
+    cuda_devices = [torch.cuda.current_device()] if device.type == "cuda" else []
+    with torch.random.fork_rng(devices=cuda_devices):
+        torch.default_generator.manual_seed(42)
+        if cuda_devices:
+            torch.cuda.manual_seed(42)
         model = build_model(len(labels))
         resumed = False
         rounds = 0
@@ -79,11 +84,13 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
                 if exact or (force and compatible):
                     model.load_state_dict(saved["weights"])
                     if not force:
-                        return model.eval(), labels
+                        return model.to(device).eval(), labels
                     resumed = True
                     rounds = saved.get("rounds", 1)
                     rounds = rounds if type(rounds) is int and rounds > 0 else 1
-                    torch.manual_seed(42 + rounds)
+                    torch.default_generator.manual_seed(42 + rounds)
+                    if cuda_devices:
+                        torch.cuda.manual_seed(42 + rounds)
             except (OSError, RuntimeError, KeyError, ValueError, TypeError, EOFError, UnpicklingError):
                 model = build_model(len(labels))
 
@@ -91,11 +98,12 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
         pixels = torch.stack([model_input(read_image(BytesIO(row[3]))) for row in examples])
         label_ids = {label: index for index, label in enumerate(labels)}
         targets = torch.tensor([label_ids[row[1]] for row in examples], dtype=torch.long)
+        model.to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=.001 if resumed else .002,
                                       weight_decay=settings.weight_decay)
         schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=settings.epochs, eta_min=.0003)
         class_weight = torch.bincount(targets, minlength=len(labels)).float().rsqrt()
-        loss = nn.CrossEntropyLoss(weight=class_weight, label_smoothing=.05)
+        loss = nn.CrossEntropyLoss(weight=class_weight.to(device), label_smoothing=.05)
         for epoch in range(settings.epochs):
             for indices in torch.randperm(len(examples)).split(BATCH_SIZE):
                 if cancelled():
@@ -105,7 +113,7 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
                 batch[flips] = batch[flips].flip(-1)
                 batch = (batch + (torch.rand(len(batch), 1, 1, 1) - .5) * .22).clamp_(-1, 1)
                 optimizer.zero_grad(set_to_none=True)
-                loss(model(batch), targets[indices]).backward()
+                loss(model(batch.to(device)), targets[indices].to(device)).backward()
                 optimizer.step()
             schedule.step()
             progress(epoch + 1, settings.epochs, len(examples))
@@ -115,7 +123,8 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
     with NamedTemporaryFile(dir=path.parent, suffix=".pt", delete=False) as file:
         temporary = Path(file.name)
     try:
-        torch.save({"key": cache_key, "weights": model.state_dict(), "labels": labels, "sources": sources,
+        weights = {name: tensor.cpu() for name, tensor in model.state_dict().items()}
+        torch.save({"key": cache_key, "weights": weights, "labels": labels, "sources": sources,
                     "version": MODEL_VERSION, "rounds": rounds + 1}, temporary)
         temporary.replace(path)
     finally:
@@ -125,22 +134,26 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
 
 @torch.inference_mode()
 def predict(model, labels, image):
-    scores = model(model_input(image).unsqueeze(0)).softmax(dim=1)[0]
+    device = next(model.parameters()).device
+    batch = model_input(image).unsqueeze(0).to(device)
+    scores = model(batch).softmax(dim=1)[0].cpu()
     return [(labels[index], float(scores[index])) for index in scores.argsort(descending=True)[:3].tolist()]
 
 
 def prediction_with_box(model, labels, image):
     """Return predictions and the strongest connected Grad-CAM region in image coordinates."""
+    device = next(model.parameters()).device
     with torch.enable_grad():
         before_pool = len(FILTER_WIDTHS) * 4 - 1
-        maps = model[:before_pool](model_input(image).unsqueeze(0).requires_grad_())
+        batch = model_input(image).unsqueeze(0).to(device).requires_grad_()
+        maps = model[:before_pool](batch)
         logits = model[before_pool:](maps)[0]
-        scores = logits.detach().softmax(dim=0)
+        scores = logits.detach().softmax(dim=0).cpu()
         indices = scores.argsort(descending=True)[:3].tolist()
         gradients = torch.autograd.grad(logits[indices[0]], maps)[0]
         saliency = (gradients.mean(dim=(2, 3), keepdim=True) * maps.detach()).sum(dim=1)[0].relu()
     predictions = [(labels[index], float(scores[index])) for index in indices]
-    return predictions, response_box(saliency.numpy(), image.size)
+    return predictions, response_box(saliency.cpu().numpy(), image.size)
 
 
 def response_box(saliency, image_size):

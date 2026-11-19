@@ -17,10 +17,13 @@ from torchvision.datasets import ImageFolder
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 
+from leafcheck.decision import decision_metrics
+from leafcheck.devices import resolve_device
+from leafcheck.images import photo_quality_issue, read_image
 from leafcheck.model import MODEL_NAMES, build_model, image_transform
 
 
-def run_epoch(model, loader, device, criterion, optimizer=None, frozen_features=False):
+def run_epoch(model, loader, device, criterion, optimizer=None, frozen_features=False, scores=None):
     training = optimizer is not None
     model.train(training)
     if training and frozen_features:
@@ -40,6 +43,8 @@ def run_epoch(model, loader, device, criterion, optimizer=None, frozen_features=
             total_loss += loss.item() * labels.size(0)
             expected.extend(labels.cpu().tolist())
             predicted.extend(logits.argmax(dim=1).cpu().tolist())
+            if scores is not None:
+                scores.extend(logits.softmax(dim=1).amax(dim=1).cpu().tolist())
     return total_loss / len(expected), expected, predicted
 
 
@@ -58,6 +63,7 @@ def save_plots(output, history, expected, predicted, labels):
     fig.savefig(output / "learning_curves.png", dpi=150)
     plt.close(fig)
 
+
     names = [label.replace("___", " / ").replace("_", " ").strip() for label in labels]
     size = max(6.5, min(0.34 * len(labels) + 4, 30))
     fig, axis = plt.subplots(figsize=(size, size), layout="constrained")
@@ -70,6 +76,13 @@ def save_plots(output, history, expected, predicted, labels):
     axis.set_title("Held-out test set")
     fig.savefig(output / "confusion_matrix.png", dpi=150)
     plt.close(fig)
+
+
+def test_photo_quality(path):
+    try:
+        return photo_quality_issue(read_image(path))
+    except (OSError, ValueError):
+        return "unsupported"
 
 
 def train_model(args, architecture, datasets, device):
@@ -117,7 +130,9 @@ def train_model(args, architecture, datasets, device):
 
     seconds = perf_counter() - started
     model.load_state_dict(best_state)
-    _, test_labels, test_predictions = run_epoch(model, loaders["test"], device, criterion)
+    test_scores = []
+    _, test_labels, test_predictions = run_epoch(model, loaders["test"], device, criterion, scores=test_scores)
+    test_quality = (test_photo_quality(path) for path, _ in datasets["test"].samples)
     metrics = {
         "architecture": architecture,
         "labels": labels,
@@ -132,6 +147,7 @@ def train_model(args, architecture, datasets, device):
         "validation_macro_f1": best_score[0],
         "test_accuracy": accuracy_score(test_labels, test_predictions),
         "test_macro_f1": f1_score(test_labels, test_predictions, labels=class_indices, average="macro", zero_division=0),
+        "test_decision": decision_metrics(zip(test_labels, test_predictions, test_scores, test_quality)),
         "classification_report": classification_report(
             test_labels, test_predictions, labels=class_indices, target_names=labels,
             output_dict=True, zero_division=0,
@@ -159,13 +175,19 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=0.001)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto",
+                        help="Training device (default: auto selects CUDA when available).")
     parser.add_argument("--from-scratch", action="store_true", help="Initialize MobileNetV2 randomly.")
     args = parser.parse_args()
     if min(args.epochs, args.batch_size) < 1 or args.image_size < 64 or args.workers < 0:
         parser.error("epochs and batch size must be positive, image size at least 64, and workers nonnegative")
     if not np.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error("learning rate must be positive and finite")
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    try:
+        device = resolve_device(args.device)
+    except ValueError as error:
+        parser.error(str(error))
+    print(f"Training device: {device}", flush=True)
     torch.set_num_threads(min(4, torch.get_num_threads()))
     datasets = {
         split: ImageFolder(args.data / split, transform=image_transform(args.image_size, training=(split == "train")))

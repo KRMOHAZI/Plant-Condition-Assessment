@@ -55,6 +55,32 @@ PLANT_NAMES = {
     "Tomato": "토마토",
 }
 
+PLANTVILLAGE_DISEASE_NAMES = {
+    "Apple___Apple_scab": "검은별무늬병",
+    "Apple___Black_rot": "검은썩음병",
+    "Apple___Cedar_apple_rust": "붉은별무늬병",
+    "Cherry_(including_sour)___Powdery_mildew": "흰가루병",
+    "Corn_(maize)___Cercospora_leaf_spot Gray_leaf_spot": "회색잎반점병",
+    "Corn_(maize)___Common_rust_": "녹병",
+    "Corn_(maize)___Northern_Leaf_Blight": "그을음무늬병",
+    "Grape___Black_rot": "검은썩음병",
+    "Grape___Esca_(Black_Measles)": "에스카병",
+    "Grape___Leaf_blight_(Isariopsis_Leaf_Spot)": "갈색무늬병",
+    "Orange___Haunglongbing_(Citrus_greening)": "감귤 황룡병",
+    "Peach___Bacterial_spot": "세균구멍병",
+    "Pepper,_bell___Bacterial_spot": "세균점무늬병",
+    "Potato___Early_blight": "겹무늬병",
+    "Potato___Late_blight": "역병",
+    "Squash___Powdery_mildew": "흰가루병",
+    "Strawberry___Leaf_scorch": "잎마름병",
+    "Tomato___Bacterial_spot": "세균점무늬병",
+    "Tomato___Late_blight": "역병",
+    "Tomato___Spider_mites Two-spotted_spider_mite": "점박이응애 피해",
+    "Tomato___Target_Spot": "표적무늬병",
+    "Tomato___Tomato_Yellow_Leaf_Curl_Virus": "토마토황화잎말림바이러스병",
+    "Tomato___Tomato_mosaic_virus": "토마토모자이크바이러스병",
+}
+
 
 def label_parts(label):
     plant, _, condition = label.partition("___")
@@ -71,6 +97,8 @@ def condition_name(label):
     reference = TOMATO_DISEASES.get(label)
     if reference:
         return reference.name
+    if label in PLANTVILLAGE_DISEASE_NAMES:
+        return PLANTVILLAGE_DISEASE_NAMES[label]
     _, condition = label_parts(label)
     return "정상" if condition.casefold() == "healthy" else condition.replace("_", " ").strip()
 

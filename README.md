@@ -22,6 +22,13 @@ Windows 앱은 첫 분석에서 PlantVillage 공개 사진 912장(14개 작물, 
 
 앱 상단의 **설정**에서 학습 자료, 최대 사례 수, 학습 반복 횟수(기본 24회), 정규화 강도를 바꿀 수 있습니다. **PlantVillage 공개 사진**을 끄고 **내가 확인한 사진 반영**을 켜면 직접 확인한 사진으로만 학습합니다. 설정은 `%LOCALAPPDATA%\LeafCheck\analysis-settings.json`에 보관됩니다. 입력한 사진은 PC에서 처리하며 확인한 정답·축소 사진과 공개 사진 캐시는 `%LOCALAPPDATA%\LeafCheck\reference-library-v1.sqlite3`에 저장합니다.
 
+**설정 → 분류기 → 실행 장치**는 CNN 학습과 사진 분석에 함께 적용됩니다. 배포 설치 프로그램에는 CPU용 PyTorch가 들어 있습니다. Windows에서 GPU로 실행하려면 NVIDIA 드라이버, CUDA용 PyTorch와 PySide6-Essentials 6.8.3을 설치한 개발 환경에서 PowerShell로 저장소 루트의 앱을 실행하세요.
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path
+python packaging/windows/desktop.py
+```
+
 기본 공개 사진 912장으로 학습한 데스크톱 CNN을 잎 단위로 분리한 PlantVillage 테스트 사진 342장에서 평가했습니다. 237장을 맞혔으며 정확도는 69.3%, Macro F1은 0.6816입니다. 별도 검증 세트에서 범주별 정답 사진 3장씩(총 114장)을 추가한 뒤 다시 학습하니, 같은 테스트에서 246장(71.9%)을 맞혔고 Macro F1은 0.7110이었습니다. 사진 조건과 추가한 정답의 품질에 따라 실제 사용 성능이 달라집니다. 결과 화면의 모델 점수는 후보 순위를 표시하고, 하단의 일치 건수는 사용자가 직접 확인한 첫 후보를 집계합니다.
 
 앱을 열면 시작 창이 나타납니다. 본 창이 45초 안에 열리지 않으면 시작을 중단하고 실행 기록 위치를 안내합니다. 실행 기록의 기본 경로는 `%LOCALAPPDATA%\LeafCheck\Logs\startup.log`입니다. 이전 버전이 창 없이 실행 중이라면 작업 관리자에서 **LeafCheck**를 종료한 뒤 최신 설치 파일을 실행하세요.
@@ -59,6 +66,15 @@ source .venv/bin/activate
 python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r requirements.txt
 ```
+
+NVIDIA GPU를 사용하려면 호환 드라이버가 설치된 환경에서 CPU 휠 설치 명령 대신 다음 명령을 사용한 뒤 `requirements.txt`를 설치하세요. 이미 CPU 휠을 설치했다면 새 가상 환경에서 진행하세요. 마지막 명령의 출력이 `True`이면 PyTorch가 CUDA GPU를 감지한 상태입니다.
+
+```bash
+python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cu128
+python -c "import torch; print(torch.cuda.is_available())"
+```
+
+학습 CLI의 `--device auto`는 기본값이며 사용 가능한 CUDA GPU를 자동 선택합니다. `--device cpu`나 `--device cuda`로 장치를 지정할 수 있습니다. Streamlit의 **실행 장치**는 CPU가 기본값이고, CUDA를 사용할 수 있을 때 PyTorch 모델의 **GPU (CUDA)**를 선택할 수 있습니다. ONNX 모델은 CPU에서 실행됩니다.
 
 ### 여러 식물 학습
 
@@ -102,10 +118,10 @@ python -m streamlit run app.py
 
 ZIP 없이 `prepare`를 실행하면 이전 토마토 데모를 재현하도록 고정된 RGB 사진 1,440장과 잎 그룹 메타데이터가 `data/plantvillage`에 저장됩니다. 데이터 준비 명령은 기존 폴더를 덮어쓰지 않습니다. 기본 MobileNetV2 학습은 PyTorch의 ImageNet 가중치를 처음 한 번 받습니다.
 
-웹에서 10MB 이하의 JPG·PNG·WEBP 파일을 업로드할 수 있습니다. 명령줄에서 같은 모델로 사진을 예측하려면 다음을 실행하세요.
+웹에서 10MB 이하의 JPG·PNG·WEBP 파일을 업로드할 수 있습니다. PlantVillage 범주의 식물 이름과 병명은 한국어로 표시되며, 사용자 정의 범주는 폴더 이름을 바탕으로 표시됩니다. 명령줄에서도 같은 모델로 한국어 결과를 확인할 수 있습니다. 원본 체크포인트 라벨이 필요한 경우 `--raw-labels`를 추가하세요.
 
 ```bash
-python -m leafcheck.model /path/to/leaf.jpg --checkpoint artifacts/mobilenet_v2/model.pt
+python -m leafcheck.model /path/to/leaf.jpg --checkpoint artifacts/mobilenet_v2/model.pt --device cpu
 ```
 
 ## 모델 학습 및 평가
@@ -129,3 +145,72 @@ CNN은 PlantVillage 테스트에서 더 높은 정확도를 보였고, PlantDoc�
 
 - 데이터와 잎 그룹 ([PlantVillage](https://github.com/spMohanty/PlantVillage-Dataset), [Mohanty et al. 2016](https://doi.org/10.3389/fpls.2016.01419))
 - 별도 사진 점검 ([PlantDoc](https://github.com/pratikkayal/PlantDoc-Dataset), [Singh et al. 2020](https://doi.org/10.1145/3371158.3371196))
+
+## 현장 사진 평가용 파일럿
+
+위의 PlantDoc 34장 평가를 바탕으로 사진을 검토해 **겹무늬병 8장, 잎곰팡이병 4장, 셉토리아 잎반점병 8장, 정상 6장**을 골랐습니다. 안내 슬라이드와 합성 이미지, 흰색·검은색 배경의 분리 잎을 제외했습니다. 같은 잎으로 추정한 앞뒷면은 한 장만 남겼습니다. [매니페스트](leafcheck/plantdoc_field.tsv)에 원본 경로, 범주, SHA-256, 제외 사유를 기록했습니다. `-`는 평가에 포함한 사진입니다.
+
+자료는 웹에서 수집된 Cropped-PlantDoc 테스트 사진이며, 촬영 장소와 식물 개체 ID는 제공되지 않습니다. 출처는 [PlantDoc 원본과 CC BY 4.0 라이선스](https://github.com/pratikkayal/PlantDoc-Dataset/tree/5467f6012d78d1c446145d5f582da6096f852ae8)입니다.
+
+```bash
+python -m leafcheck.field_eval prepare
+python -m leafcheck.field_eval evaluate --artifacts artifacts
+```
+
+첫 명령은 출처가 고정된 26장을 내려받아 SHA-256을 확인하고 `data/plantdoc-field/test`에 저장합니다. 두 번째 명령은 같은 사진에 두 모델을 실행합니다. `--artifacts`에 지정한 폴더에는 토마토 4개 범주를 지원하는 `cnn/model.pt`와 `mobilenet_v2/model.pt`가 필요합니다. 온보딩의 1에포크 데모 모델을 쓰려면 `--artifacts artifacts/cloud-demo`를 지정하세요.
+
+결과 파일 `artifacts/field-eval.json`에는 두 모델의 정확도, Macro F1, 병별 재현율, 혼동 행렬, 사진별 정답과 예측이 들어갑니다. 혼동 행렬은 행이 정답이고 열이 예측이며, 행과 열의 순서는 보고서의 `labels`를 따릅니다.
+
+### 판별 보류
+
+Streamlit의 **모델 성능**은 전체 평가 사진 중 결과가 표시된 비율인 **판별률**과, 결과가 표시된 사진 중 정답 비율인 **판별 정확도**를 건수와 함께 보여 줍니다. 두 지표에는 사진 품질 검사와 60% 점수 기준을 모두 반영합니다. 이전 평가 파일은 새 지표를 `미측정`으로, 판별 결과가 없는 평가에서는 판별 정확도를 `판별 0건`으로 표시합니다.
+
+현장 사진 평가를 함께 표시하려면 평가 명령에 `--output <모델 폴더>/field-eval.json`을 지정하세요. 다른 위치에 있으면 Streamlit을 시작할 때 `LEAFCHECK_FIELD_REPORT`에 보고서 경로를 지정하세요.
+
+웹과 데스크톱 앱은 사진을 열면 먼저 중앙 영역의 밝기와 선명도를 검사합니다. 심한 저조도, 과노출, 흐림을 감지하면 분석 버튼을 비활성화하고 해당 문제에 맞는 재촬영 방법을 표시합니다. 사진 품질을 통과한 뒤에는 아래의 모델 점수 기준을 적용합니다. 품질 검사는 간단한 영상 지표를 사용하므로 배경과 잎의 무늬에 따라 결과가 달라질 수 있습니다.
+
+웹과 데스크톱 앱은 최고 모델 점수가 60% 미만이면 **판별 보류**와 재촬영 안내를 표시합니다. 예측 CLI도 같은 기준을 사용하며 JSON에 `"status": "abstained"`를 출력합니다. `--raw-labels`는 평가나 연동에 쓸 원본 라벨과 점수를 출력합니다.
+
+60%는 기존 낮은 점수 경고를 바탕으로 한 초기 기준입니다. 1에포크 데모 모델로 PlantDoc 파일럿 26장을 비교했을 때 CNN은 26장, MobileNetV2는 24장을 보류했습니다. 모델 점수는 학습한 범주 사이의 상대값이라, 미지원 작물이나 잎이 없는 사진도 기준을 넘을 수 있습니다.
+
+### 자주 혼동한 병의 학습 데이터 보강
+
+1에포크 데모에서 두 모델 모두 잎곰팡이병·셉토리아 잎반점병을 자주 놓쳤고, 겹무늬병을 정상으로 자주 예측했습니다. PlantDoc의 학습 폴더에서 세 병의 사진을 12장씩 선별했습니다. 잎을 가까이 찍은 사진, 실제 배경과 조명이 포함된 사진을 골랐고, 합성 자료와 평가 후보 34장 또는 기존 데이터의 유사 중복 후보를 제외했습니다. 원본 경로와 해시는 [학습 사진 매니페스트](leafcheck/plantdoc_training.tsv)에 기록했습니다.
+
+아래 명령은 기존 학습·검증·테스트 폴더를 새 위치에 복사하고 학습 폴더에만 36장을 추가합니다. 동일한 시드, 4에포크, 64픽셀 입력으로 두 실험을 실행했습니다. 온보딩의 축소 PlantVillage 데모를 기준으로 학습 사진이 84장에서 120장으로 늘었습니다.
+
+```bash
+python -m leafcheck.field_training
+python -m leafcheck.train --device cpu --epochs 4 --image-size 64 --output artifacts/field-baseline
+python -m leafcheck.train --data data/plantvillage-field-boost --device cpu --epochs 4 --image-size 64 --output artifacts/field-boost
+python -m leafcheck.field_eval evaluate --artifacts artifacts/field-baseline --output artifacts/field-baseline-eval.json
+python -m leafcheck.field_eval evaluate --artifacts artifacts/field-boost --output artifacts/field-boost-eval.json
+```
+
+| 모델 | 파일럿 정확도 전 → 후 | Macro F1 전 → 후 | 보류 전 → 후 |
+| --- | ---: | ---: | ---: |
+| CNN | 30.8% → 30.8% | 0.2500 → 0.2517 | 26장 → 26장 |
+| MobileNetV2 | 30.8% → 38.5% | 0.2536 → 0.2936 | 22장 → 23장 |
+
+정확도와 Macro F1은 보류를 적용하기 전 최고 점수 예측으로 계산했습니다. MobileNetV2의 셉토리아 잎반점병 정답은 8장 중 3장에서 6장으로 늘었고, 정상 정답은 6장 중 2장에서 1장으로 줄었습니다. 파일럿은 보강할 범주를 고를 때 사용했으며, PlantDoc의 촬영 장소와 개체 ID는 제공되지 않습니다. 이 결과는 같은 소규모 파일럿에서의 비교이며, 개체 단위로 분리한 직접 촬영 세트에서 후속 검증을 할 수 있습니다.
+
+### 직접 촬영한 사진으로 별도 평가하기
+
+- `data/field-local/test/<범주>/`에 사진을 모읍니다. 범주 폴더 이름에는 `Tomato___Early_blight`, `Tomato___Leaf_Mold`, `Tomato___Septoria_leaf_spot`, `Tomato___healthy`를 사용합니다. 사진마다 파일명, 식물 개체 ID, 촬영 장소와 날짜, 라벨 확인 방법을 별도 표에 남깁니다.
+- 평가용 식물은 학습·검증에 사용한 개체와 분리합니다. 같은 개체에서 여러 장을 찍었다면 대표 사진 한 장을 골라, 사진 수가 많은 개체가 지표에 더 크게 반영되는 일을 줄입니다. 판별이 어려운 사진은 라벨을 확인할 때까지 별도 폴더에 보관합니다.
+- `python -m leafcheck.field_eval evaluate --data data/field-local/test --artifacts artifacts --output artifacts/field-local-eval.json`으로 직접 촬영 세트를 별도 평가합니다.
+
+### 미지원 입력 감지
+
+Streamlit은 사진 품질 검사 뒤, 사진이 지원 범주의 참고 사진과 충분히 비슷한지 확인합니다. 기준 아래이면 **미지원 입력 의심**을 표시하고 병명 결과를 보류합니다. MobileNetV2 특징을 사용하며 기준 파일은 해당 체크포인트에 연결됩니다. CNN과 MobileNetV2의 지원 범주가 같으면 같은 기준 파일을 사용합니다.
+
+보강 학습 사진을 준비한 환경에서 다음 명령으로 현재 클라우드 데모의 기준을 재현할 수 있습니다. 다른 체크포인트를 쓸 경우 그 체크포인트가 지원하는 범주의 학습 사진으로 다시 만드세요.
+
+```bash
+python -m leafcheck.input_detection --artifacts artifacts/cloud-demo --reference data/plantvillage-field-boost/train
+LEAFCHECK_ARTIFACTS=artifacts/cloud-demo python -m streamlit run app.py
+```
+
+이 명령은 `input-profile.npz`를 만듭니다. 기준 파일이 없으면 기존 품질 검사와 점수 기준으로 판별합니다. 기존 보고서의 판별률과 판별 정확도는 품질 검사와 모델 점수 기준을 기준으로 계산됩니다.
+
+초기 기준으로 PlantVillage 지원 사진 16장 중 0장과 PlantDoc 지원 사진 26장 중 4장이 걸러졌습니다. PlantDoc의 사과·감자·옥수수·포도 32장 중 11장, 미지원 토마토 역병 8장 중 3장, 건물·꽃 예시 2장 중 2장이 걸러졌습니다. 작물이 달라도 생김새가 비슷하면 통과할 수 있고, 지원 작물이라도 촬영 조건이 다르면 보류될 수 있습니다.

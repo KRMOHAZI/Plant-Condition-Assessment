@@ -15,7 +15,9 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE
 from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
+from leafcheck.devices import DEVICE_LABELS, DeviceUnavailableError, cuda_available, resolve_device
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
 from leafcheck.settings import AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 
@@ -206,7 +208,7 @@ class Preview(QLabel):
 
 class Analysis(QThread):
     completed = Signal(object)
-    failed = Signal()
+    failed = Signal(str)
     fetching = Signal(int, int)
     training = Signal(int, int, int)
 
@@ -218,14 +220,18 @@ class Analysis(QThread):
 
     def run(self):
         try:
+            if self.settings.device == "cuda":
+                resolve_device("cuda")
             arguments = self.settings, self.fetching.emit, self.training.emit, self.isInterruptionRequested
             if self.image is None:
                 result = self.library.train_online(*arguments)
             else:
                 result = self.library.compare(self.image, *arguments)
+        except DeviceUnavailableError as error:
+            self.failed.emit(str(error))
         except Exception:
             traceback.print_exc()
-            self.failed.emit()
+            self.failed.emit("")
         else:
             self.completed.emit(result)
 
@@ -356,7 +362,18 @@ class SettingsDialog(QDialog):
 
     def classifier_panel(self):
         card, layout = panel()
-        layout.addWidget(label("CNN 학습 · CPU", "heading"))
+        layout.addWidget(label("CNN 학습 및 분석", "heading"))
+        device_layout = QFormLayout()
+        self.device = QComboBox()
+        self.device.setAccessibleName("실행 장치")
+        self.gpu_available = cuda_available()
+        for value, name in DEVICE_LABELS.items():
+            self.device.addItem(name, value)
+        if not self.gpu_available:
+            self.device.model().item(self.device.findData("cuda")).setEnabled(False)
+            self.device.setToolTip("GPU를 사용하려면 NVIDIA 드라이버와 CUDA 지원 PyTorch가 필요합니다.")
+        device_layout.addRow("실행 장치", self.device)
+        layout.addLayout(device_layout)
         limit_label = label("최대 학습 사례")
         self.limit = QComboBox()
         self.limit.setAccessibleName("최대 학습 사례")
@@ -394,6 +411,8 @@ class SettingsDialog(QDialog):
         self.limit.setCurrentIndex(self.limit.findData(settings.example_limit))
         self.preset.setCurrentIndex(self.preset.findData(settings.preset))
         self.epochs.setCurrentIndex(self.epochs.findData(settings.epochs))
+        device = settings.device if self.gpu_available else "cpu"
+        self.device.setCurrentIndex(self.device.findData(device))
         self.validate_sources()
 
     def validate_sources(self):
@@ -407,7 +426,8 @@ class SettingsDialog(QDialog):
         if not self.validate_sources():
             return
         settings = AnalysisSettings(self.public.isChecked(), self.feedback.isChecked(),
-                                    self.limit.currentData(), self.preset.currentData(), self.epochs.currentData())
+                                    self.limit.currentData(), self.preset.currentData(), self.epochs.currentData(),
+                                    self.device.currentData())
         try:
             save_settings(self.path, settings)
         except OSError:
@@ -426,6 +446,7 @@ class LeafCheck(QMainWindow):
         self.settings = load_settings(self.settings_path)
         self.library = None
         self.image = None
+        self.quality_issue = None
         self.result = None
         self.last_folder = str(Path.home())
         self.worker = None
@@ -524,8 +545,9 @@ class LeafCheck(QMainWindow):
         self.settings = dialog.settings
         self.update_sources()
         self.clear_result()
-        self.message.setText("설정이 저장되었습니다. 사진을 선택한 뒤 분석하세요." if self.image is None
-                             else "설정이 저장되었습니다. 새 설정으로 다시 분석할 수 있습니다.")
+        if not self.quality_issue:
+            self.message.setText("설정이 저장되었습니다. 사진을 선택한 뒤 분석하세요." if self.image is None
+                                 else "설정이 저장되었습니다. 새 설정으로 다시 분석할 수 있습니다.")
 
     def result_panel(self):
         card, layout = panel()
@@ -595,10 +617,11 @@ class LeafCheck(QMainWindow):
             return
         self.clear_result()
         self.image = None
+        self.quality_issue = None
         self.analyze.setEnabled(False)
         try:
             from PIL.Image import DecompressionBombError
-            from leafcheck.images import read_image
+            from leafcheck.images import PHOTO_QUALITY_MESSAGES, photo_quality_issue, read_image
         except ImportError:
             traceback.print_exc()
             self.message.setText("사진 처리 기능을 시작할 수 없습니다. LeafCheck를 다시 설치해 주세요.")
@@ -615,8 +638,9 @@ class LeafCheck(QMainWindow):
         self.preview.set_photo(image_pixmap(photo))
         self.filename.setText(Path(path).name)
         self.filename.setToolTip(Path(path).name)
-        self.message.setText("사진이 준비되었습니다. 분석을 시작하세요.")
-        self.analyze.setEnabled(True)
+        self.quality_issue = photo_quality_issue(photo)
+        self.message.setText(PHOTO_QUALITY_MESSAGES.get(self.quality_issue, "사진이 준비되었습니다. 분석을 시작하세요."))
+        self.analyze.setEnabled(self.quality_issue is None)
 
     def clear_result(self):
         self.result = None
@@ -637,7 +661,7 @@ class LeafCheck(QMainWindow):
         self.box_toggle.setEnabled(box is not None)
 
     def start_analysis(self):
-        if self.image is not None:
+        if self.image is not None and self.quality_issue is None:
             self.start_operation(online=False)
 
     def start_training(self):
@@ -670,7 +694,7 @@ class LeafCheck(QMainWindow):
             return
         self.worker = Analysis(self.library, None if online else self.image, self.settings, self)
         self.worker.completed.connect(self.show_training_result if online else self.show_result)
-        self.worker.failed.connect(lambda: self.operation_failed(online))
+        self.worker.failed.connect(lambda message: self.operation_failed(online, message))
         self.worker.fetching.connect(self.show_progress)
         self.worker.training.connect(self.show_training_progress)
         self.worker.finished.connect(self.finish_analysis)
@@ -706,6 +730,9 @@ class LeafCheck(QMainWindow):
         if result.confirmed:
             self.category.setText(display_name(result.confirmed))
             self.summary.setText("이 사진에 저장된 정답")
+        elif result.abstained:
+            self.category.setText(ABSTAIN_TITLE)
+            self.summary.setText(RETAKE_MESSAGE)
         elif result.guess:
             self.category.setText(display_name(result.guess))
             self.summary.setText("CNN 예측 후보 · 모델 점수와 참고 사진을 확인하세요.")
@@ -742,7 +769,7 @@ class LeafCheck(QMainWindow):
             traceback.print_exc()
             self.message.setText("정답을 저장할 수 없습니다.")
             return
-        self.show_result(replace(self.result, confirmed=dialog.result_label, box=None,
+        self.show_result(replace(self.result, confirmed=dialog.result_label, box=None, abstained=False,
                                  notice="정답을 저장했습니다. 내 사진을 사용하면 다음 새 사진 분석 전에 다시 학습합니다."))
 
     def refresh_summary(self):
@@ -750,9 +777,11 @@ class LeafCheck(QMainWindow):
         accuracy = f" · 직접 확인한 첫 후보 {correct}/{measured}건 일치" if measured else ""
         self.statistics.setText(f"저장된 공개 사진 {public}장 · 내가 확인한 사진 {remembered}장{accuracy}")
 
-    def operation_failed(self, online):
-        self.message.setText("온라인 학습을 완료할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
-                             if online else "사진을 분석할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요.")
+    def operation_failed(self, online, message=""):
+        self.message.setText(message or (
+            "온라인 학습을 완료할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
+            if online else "사진을 분석할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
+        ))
 
     def finish_analysis(self):
         if self.worker is not None:
@@ -764,7 +793,7 @@ class LeafCheck(QMainWindow):
             return
         self.settings_button.setEnabled(True)
         self.train.setEnabled(self.settings.use_public)
-        self.analyze.setEnabled(self.image is not None)
+        self.analyze.setEnabled(self.image is not None and self.quality_issue is None)
 
     def closeEvent(self, event):
         chat_stopped = self.chat.shutdown()
