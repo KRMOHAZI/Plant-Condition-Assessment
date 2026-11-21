@@ -12,7 +12,7 @@ from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -43,6 +43,8 @@ QProgressBar {
     color: #1c342c; min-height: 21px; text-align: center;
 }
 QProgressBar::chunk { background: #bedfc7; border-radius: 5px; }
+QProgressBar#previous_metric::chunk { background: #91a9bb; }
+QProgressBar#current_metric::chunk { background: #66aa83; }
 QPushButton, QComboBox {
     background: #ffffff; border: 1px solid #9cb7a7; border-radius: 7px; padding: 7px 12px;
     min-height: 24px; color: #1c342c;
@@ -102,6 +104,49 @@ def panel(role="panel"):
     layout.setContentsMargins(18, 15, 18, 15)
     layout.setSpacing(8)
     return frame, layout
+
+
+class TrainingChart(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QGridLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setColumnStretch(1, 1)
+        self.heading = label(role="heading")
+        layout.addWidget(self.heading, 0, 0, 1, 3)
+        self.bars = []
+        for index, metric in enumerate(("보류 전 정확도", "판별률", "판별 정확도")):
+            row = 1 + index * 3
+            layout.addWidget(label(metric), row, 0, 1, 3)
+            pair = []
+            for offset, (name, style) in enumerate((("이전", "previous_metric"), ("새 모델", "current_metric")), 1):
+                bar = QProgressBar(objectName=style)
+                bar.setRange(0, 1000)
+                bar.setTextVisible(False)
+                bar.setAccessibleName(f"{metric} · {name}")
+                value = label(role="muted")
+                layout.addWidget(label(name, "muted"), row + offset, 0)
+                layout.addWidget(bar, row + offset, 1)
+                layout.addWidget(value, row + offset, 2)
+                pair.append((bar, value))
+            self.bars.append(pair)
+
+    def show_metrics(self, before, after):
+        self.heading.setText(f"학습 전후 비교 · 평가 사진 {before['total']}장")
+        for column, counts in enumerate((before, after)):
+            total, judged = counts["total"], counts["judged"]
+            pairs = ((counts["top_correct"], total), (judged, total), (counts["correct"], judged))
+            for index, (numerator, denominator) in enumerate(pairs):
+                bar, value = self.bars[index][column]
+                bar.setVisible(bool(denominator))
+                if denominator:
+                    rate = numerator / denominator
+                    bar.setValue(round(rate * 1000))
+                    bar.setToolTip(f"{numerator}/{denominator}장")
+                    value.setText(f"{rate:.1%}")
+                else:
+                    value.setText("판별 0건" if index == 2 else "평가 사진 없음")
+        self.show()
 
 
 def image_pixmap(image):
@@ -623,6 +668,8 @@ class LeafCheck(QMainWindow):
         body.addWidget(self.category)
         self.summary = wrapping(role="muted")
         body.addWidget(self.summary)
+        self.training_chart = TrainingChart()
+        body.addWidget(self.training_chart)
         self.matches = []
         for _ in range(3):
             item = QFrame(objectName="evidence")
@@ -696,6 +743,7 @@ class LeafCheck(QMainWindow):
         self.result = None
         self.category.clear()
         self.summary.clear()
+        self.training_chart.hide()
         self.details.clear()
         self.reference.clear()
         for row, *_ in self.matches:
@@ -793,18 +841,11 @@ class LeafCheck(QMainWindow):
         self.refresh_summary()
 
     def show_training_comparison(self, before, after):
-        lines = [f"학습 전후 비교 · 평가 사진 {before['total']}장"]
-        for name, counts in (("이전 모델", before), ("새 모델", after)):
-            total, judged = counts["total"], counts["judged"]
-            accuracy = f"{counts['correct'] / judged:.1%} ({counts['correct']}/{judged})" if judged else "판별 0건"
-            lines.append(f"{name} · 보류 전 정확도 {counts['top_correct'] / total:.1%} · "
-                         f"판별률 {judged / total:.1%} ({judged}/{total}) · 판별 정확도 {accuracy}")
+        self.training_chart.show_metrics(before, after)
         declined = [f"{display_name(label)} {count}/{total} → {after['per_class'][label][0]}/{total}"
                     for label, (count, total) in before["per_class"].items()
                     if after["per_class"][label][0] < count]
-        if declined:
-            lines.extend(["보류 전 정답이 줄어든 범주", *declined])
-        self.details.setText("\n".join(lines))
+        self.details.setText("\n".join(["보류 전 정답이 줄어든 범주", *declined]) if declined else "")
 
     def show_restore_result(self, restored):
         if restored:

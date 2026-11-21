@@ -265,14 +265,64 @@ def diagnosis(reports):
             """)
 
 
-def decision_columns(counts):
-    if counts is None:
-        return {"판별률": "미측정", "판별 정확도": "미측정"}
-    total, judged, correct = counts["total"], counts["judged"], counts["correct"]
-    return {
-        "판별률": f"{judged / total:.1%} ({judged}/{total})" if total else "평가 사진 없음",
-        "판별 정확도": f"{correct / judged:.1%} ({correct}/{judged})" if judged else "판별 0건",
-    }
+PERFORMANCE_METRICS = ("보류 적용 전 정확도", "판별률", "판별 정확도")
+
+
+def performance_points(model, accuracy, counts):
+    rates = [(accuracy, f"{accuracy:.1%}", f"{accuracy:.1%}")]
+    for numerator, denominator, empty_label in (
+        ("judged", "total", "평가 사진 없음"),
+        ("correct", "judged", "판별 0건"),
+    ):
+        if counts is None:
+            rates.append((None, "미측정", "미측정"))
+        elif counts[denominator]:
+            rate = counts[numerator] / counts[denominator]
+            rates.append((rate, f"{rate:.1%}", f"{rate:.1%} ({counts[numerator]}/{counts[denominator]}장)"))
+        else:
+            rates.append((None, empty_label, empty_label))
+    return [{"model": model, "metric": metric, "rate": rate, "position": rate or 0, "label": label, "detail": detail}
+            for metric, (rate, label, detail) in zip(PERFORMANCE_METRICS, rates)]
+
+
+def performance_chart(points):
+    if not points:
+        return
+    metric_order = list(PERFORMANCE_METRICS)
+    st.vega_lite_chart(points, {
+        "description": "모델별 보류 적용 전 정확도, 판별률, 판별 정확도를 비교하는 가로 막대 그래프",
+        "height": 76 * len({point["model"] for point in points}),
+        "encoding": {
+            "x": {"field": "position", "type": "quantitative", "title": None, "scale": {"domain": [0, 1]},
+                  "axis": {"format": ".0%", "values": [0, .25, .50, .75, 1]}},
+            "y": {"field": "model", "type": "nominal", "title": None, "sort": list(MODEL_NAMES.values()),
+                  "axis": {"labelFontSize": 13, "labelLimit": 160}},
+            "yOffset": {"field": "metric", "type": "nominal", "sort": metric_order},
+            "tooltip": [
+                {"field": "model", "title": "모델"},
+                {"field": "metric", "title": "지표"},
+                {"field": "detail", "title": "결과"},
+            ],
+        },
+        "layer": [
+            {
+                "transform": [{"filter": "isValid(datum.rate) && datum.rate > 0"}],
+                "mark": {"type": "bar", "cornerRadiusEnd": 4},
+                "encoding": {
+                    "color": {"field": "metric", "type": "nominal", "title": None,
+                              "scale": {"domain": metric_order, "range": ["#24674f", "#7277a0", "#b36a36"]},
+                              "legend": {"orient": "top", "columns": 2, "labelLimit": 160}},
+                },
+            },
+            {
+                "mark": {"type": "text", "fontSize": 11,
+                         "align": {"expr": "datum.position > 0.82 ? 'right' : 'left'"},
+                         "dx": {"expr": "datum.position > 0.82 ? -6 : 5"},
+                         "color": {"expr": "datum.position > 0.82 ? '#ffffff' : '#475869'"}},
+                "encoding": {"text": {"field": "label", "type": "nominal"}},
+            },
+        ],
+    }, theme=None)
 
 
 def field_performance():
@@ -281,15 +331,12 @@ def field_performance():
     st.markdown("### 현장 사진 평가")
     try:
         report = json.loads(FIELD_REPORT.read_text(encoding="utf-8"))
-        rows = [{
-            "모델": MODEL_NAMES[key],
-            "보류 적용 전 정확도": f"{result['accuracy']:.2%}",
-            **decision_columns(result.get("decision")),
-        } for key, result in report["models"].items()]
+        points = [point for key, result in report["models"].items()
+                  for point in performance_points(MODEL_NAMES[key], result["accuracy"], result.get("decision"))]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         st.warning("현장 사진 평가 파일을 읽을 수 없습니다.")
         return
-    st.dataframe(rows, hide_index=True, width="stretch")
+    performance_chart(points)
 
 
 def performance(reports):
@@ -300,11 +347,11 @@ def performance(reports):
         st.info("학습을 실행하면 정확도, Macro F1, 혼동 행렬이 여기에 표시됩니다.")
         field_performance()
         return
+    performance_chart([point for key, report in reports.items()
+                       for point in performance_points(MODEL_NAMES[key], report["test_accuracy"], report.get("test_decision"))])
     rows = [{
         "모델": MODEL_NAMES[key],
-        "보류 적용 전 정확도": f"{report['test_accuracy']:.2%}",
         "Macro F1": f"{report['test_macro_f1']:.4f}",
-        **decision_columns(report.get("test_decision")),
         "테스트 이미지": report["split_sizes"]["test"],
         "파라미터": f"{report['parameters']:,}",
         "초기화": report["initialization"],
