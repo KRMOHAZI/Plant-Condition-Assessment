@@ -12,13 +12,15 @@ from PIL import Image, ImageOps
 import torch
 from torch import nn
 
+from leafcheck.decision import should_abstain
 from leafcheck.devices import resolve_device
-from leafcheck.images import read_image
+from leafcheck.images import photo_quality_issue, read_image
 
 SIZE = 64
 BATCH_SIZE = 32
 MODEL_VERSION = 1
 FILTER_WIDTHS = (16, 32, 48)
+CHECKPOINT_ERRORS = (OSError, RuntimeError, KeyError, ValueError, TypeError, EOFError, UnpicklingError)
 
 
 def build_model(classes):
@@ -53,7 +55,51 @@ def select_examples(rows, limit):
     return selected
 
 
-def load_or_train(path, examples, settings, progress, cancelled, *, force=False):
+def checkpoint_settings(settings):
+    return [settings.use_public, settings.use_feedback, settings.example_limit, settings.preset, settings.epochs]
+
+
+def read_checkpoint(path):
+    try:
+        saved = torch.load(path, map_location="cpu", weights_only=True)
+        if isinstance(saved, dict) and saved.get("version") == MODEL_VERSION:
+            return saved
+    except CHECKPOINT_ERRORS:
+        pass
+    return None
+
+
+def checkpoint_model(saved):
+    labels = saved["labels"]
+    model = build_model(len(labels))
+    model.load_state_dict(saved["weights"])
+    return model.eval(), labels
+
+
+def save_checkpoint(path, checkpoint):
+    with NamedTemporaryFile(dir=path.parent, suffix=".pt", delete=False) as file:
+        temporary = Path(file.name)
+    try:
+        torch.save(checkpoint, temporary)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def restore_previous(path, settings):
+    saved = read_checkpoint(path)
+    previous = (saved or {}).get("previous")
+    if not isinstance(previous, dict) or previous.get("sources") != [settings.use_public, settings.use_feedback]:
+        return False
+    try:
+        checkpoint_model(previous)
+    except CHECKPOINT_ERRORS:
+        return False
+    save_checkpoint(path, {**previous, "restored_for": checkpoint_settings(settings)})
+    return True
+
+
+def load_or_train(path, examples, settings, progress, cancelled, *, force=False, review=None):
     labels = sorted({row[1] for row in examples})
     if len(labels) < 2 or cancelled():
         return None, labels
@@ -68,6 +114,8 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
     sources = [settings.use_public, settings.use_feedback]
     torch.set_num_threads(min(torch.get_num_threads(), 4))
     cuda_devices = [torch.cuda.current_device()] if device.type == "cuda" else []
+    saved = read_checkpoint(path)
+    baseline = None
     with torch.random.fork_rng(devices=cuda_devices):
         torch.default_generator.manual_seed(42)
         if cuda_devices:
@@ -75,24 +123,27 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
         model = build_model(len(labels))
         resumed = False
         rounds = 0
-        if path.is_file():
+        if saved:
             try:
-                saved = torch.load(path, map_location="cpu", weights_only=True)
-                exact = isinstance(saved, dict) and saved.get("key") == cache_key
-                compatible = (isinstance(saved, dict) and saved.get("version") == MODEL_VERSION
-                              and saved.get("labels") == labels and saved.get("sources") == sources)
+                with torch.random.fork_rng(devices=[]):
+                    before, before_labels = checkpoint_model(saved)
+                baseline = (before, before_labels)
+                exact = saved.get("key") == cache_key
+                restored = (saved.get("restored_for") == checkpoint_settings(settings)
+                            and set(before_labels).issubset(labels))
+                compatible = before_labels == labels and saved.get("sources") == sources
+                if not force and (exact or restored):
+                    return before.to(device), before_labels
                 if exact or (force and compatible):
                     model.load_state_dict(saved["weights"])
-                    if not force:
-                        return model.to(device).eval(), labels
                     resumed = True
                     rounds = saved.get("rounds", 1)
                     rounds = rounds if type(rounds) is int and rounds > 0 else 1
                     torch.default_generator.manual_seed(42 + rounds)
                     if cuda_devices:
                         torch.cuda.manual_seed(42 + rounds)
-            except (OSError, RuntimeError, KeyError, ValueError, TypeError, EOFError, UnpicklingError):
-                model = build_model(len(labels))
+            except CHECKPOINT_ERRORS:
+                baseline = None
 
         progress(0, settings.epochs, len(examples))
         pixels = torch.stack([model_input(read_image(BytesIO(row[3]))) for row in examples])
@@ -120,15 +171,17 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False)
 
     if cancelled():
         return None, labels
-    with NamedTemporaryFile(dir=path.parent, suffix=".pt", delete=False) as file:
-        temporary = Path(file.name)
-    try:
-        weights = {name: tensor.cpu() for name, tensor in model.state_dict().items()}
-        torch.save({"key": cache_key, "weights": weights, "labels": labels, "sources": sources,
-                    "version": MODEL_VERSION, "rounds": rounds + 1}, temporary)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    model.eval()
+    if review is not None and baseline is not None:
+        review(*baseline, model, labels)
+    if cancelled():
+        return None, labels
+    previous = (saved or {}).get("previous")
+    if force and baseline is not None:
+        previous = {key: value for key, value in saved.items() if key not in {"previous", "restored_for"}}
+    weights = {name: tensor.cpu() for name, tensor in model.state_dict().items()}
+    save_checkpoint(path, {"key": cache_key, "weights": weights, "labels": labels, "sources": sources,
+                           "version": MODEL_VERSION, "rounds": rounds + 1, "previous": previous})
     return model.eval(), labels
 
 
@@ -138,6 +191,24 @@ def predict(model, labels, image):
     batch = model_input(image).unsqueeze(0).to(device)
     scores = model(batch).softmax(dim=1)[0].cpu()
     return [(labels[index], float(scores[index])) for index in scores.argsort(descending=True)[:3].tolist()]
+
+
+def validation_counts(model, labels, photos, cancelled):
+    judged = correct = top_correct = 0
+    per_class = defaultdict(lambda: [0, 0])
+    for actual, image in photos:
+        if cancelled():
+            break
+        predicted, score = predict(model, labels, image)[0]
+        matched = predicted == actual
+        top_correct += matched
+        matches, total = per_class[actual]
+        if photo_quality_issue(image) is None and not should_abstain(score):
+            judged += 1
+            correct += matched
+        per_class[actual] = [matches + matched, total + 1]
+    return {"total": len(photos), "judged": judged, "correct": correct, "top_correct": top_correct,
+            "per_class": dict(per_class)}
 
 
 def prediction_with_box(model, labels, image):

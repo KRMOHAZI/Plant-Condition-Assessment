@@ -28,14 +28,14 @@ def photo_quality_issue(image):
     y, x = height // 10, width // 10
     center = pixels[y:height - y, x:width - x]
     low, high = np.percentile(center, (10, 90))
-    if high <= 45:
+    if high <= 20:
         return "dark"
-    if low >= 235:
+    if low >= 249:
         return "bright"
 
     if min(center.shape) >= 3:
         edges = (4 * center[1:-1, 1:-1] - center[:-2, 1:-1] - center[2:, 1:-1]
                  - center[1:-1, :-2] - center[1:-1, 2:])
-        if edges.var() < 12:
+        if edges.var() < 3:
             return "blur"
     return None

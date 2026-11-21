@@ -3,13 +3,14 @@
 import argparse
 import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 from torch import nn
 from torchvision import models, transforms
 
 from leafcheck import MODEL_NAMES
-from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE, should_abstain
+from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE, load_threshold, should_abstain
 from leafcheck.devices import DeviceUnavailableError, resolve_device
 from leafcheck.diseases import display_name
 from leafcheck.images import read_image
@@ -97,7 +98,7 @@ class Predictor:
 def main():
     parser = argparse.ArgumentParser(description="Predict the class of a leaf photo.")
     parser.add_argument("image")
-    parser.add_argument("--checkpoint", default="artifacts/mobilenet_v2/model.pt")
+    parser.add_argument("--checkpoint", type=Path, default=Path("artifacts/mobilenet_v2/model.pt"))
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="cpu",
                         help="Inference device (default: cpu).")
     parser.add_argument("--raw-labels", action="store_true", help="Output raw scores with original checkpoint labels.")
@@ -108,7 +109,7 @@ def main():
         parser.error(str(error))
     predictions = predictor.predict(read_image(args.image))
     scores = dict(predictions)
-    if not args.raw_labels and should_abstain(predictions[0][1]):
+    if not args.raw_labels and should_abstain(predictions[0][1], load_threshold(args.checkpoint)):
         scores = {"status": "abstained", "title": ABSTAIN_TITLE, "message": RETAKE_MESSAGE}
     elif not args.raw_labels:
         names = [display_name(label) for label in scores]

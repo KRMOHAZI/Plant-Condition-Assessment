@@ -15,7 +15,7 @@ import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
 from leafcheck import MODEL_NAMES
-from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE, should_abstain
+from leafcheck.decision import ABSTAIN_TITLE, MIN_MODEL_SCORE, RETAKE_MESSAGE, load_threshold, should_abstain, threshold_path
 from leafcheck.devices import DEVICE_LABELS, cuda_available
 from leafcheck.diseases import (
     TOMATO_DISEASES, condition_name, display_name, health_status, label_parts, plant_name,
@@ -106,9 +106,9 @@ def choose_sample(sample=None):
     st.session_state.upload_revision = st.session_state.get("upload_revision", 0) + 1
 
 
-def show_prediction(label_scores):
+def show_prediction(label_scores, threshold=MIN_MODEL_SCORE):
     label, score = label_scores[0]
-    if should_abstain(score):
+    if should_abstain(score, threshold):
         st.warning(f"**{ABSTAIN_TITLE}**\n\n{RETAKE_MESSAGE}")
         return
     disease = TOMATO_DISEASES.get(label)
@@ -133,6 +133,11 @@ def show_prediction(label_scores):
         st.link_button("미네소타대학교 농업지도 자료 ↗", disease.reference)
 
 
+@st.cache_data
+def model_threshold(path, model_revision, profile_revision):
+    return load_threshold(path)
+
+
 def diagnosis(reports):
     left, right = st.columns(2, gap="large", border=True)
     with left:
@@ -146,6 +151,7 @@ def diagnosis(reports):
                     available[model] = path
                     break
         model, revision, predictor = None, None, None
+        threshold = MIN_MODEL_SCORE
         device = "cpu"
         if available:
             preferred = max(available, key=lambda item: reports.get(item, {}).get("validation_macro_f1", -1))
@@ -163,6 +169,10 @@ def diagnosis(reports):
                     st.caption("GPU를 사용하려면 NVIDIA 드라이버와 CUDA 지원 PyTorch가 필요합니다.")
                 revision = path.stat().st_mtime_ns
                 predictor = load_predictor(path, revision, device)
+                profile = threshold_path(path)
+                if profile.is_file():
+                    threshold = model_threshold(path, revision, profile.stat().st_mtime_ns)
+                st.caption(f"판별 점수 기준 {threshold:.0%}")
             except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, EOFError, ImportError,
                     pickle.UnpicklingError):
                 if device == "cuda":
@@ -203,7 +213,7 @@ def diagnosis(reports):
         quality_issue = photo_quality_issue(image) if image is not None else None
         profile_revisions = tuple(path.stat().st_mtime_ns if path.is_file() else None
                                   for path in (INPUT_PROFILE, INPUT_ENCODER))
-        signature = (digest, model, revision, device, profile_revisions)
+        signature = (digest, model, revision, device, profile_revisions, threshold)
         if st.button("잎 사진 분석", type="primary", width="stretch",
                      disabled=image is None or predictor is None or quality_issue is not None):
             try:
@@ -242,7 +252,7 @@ def diagnosis(reports):
                 st.warning("**미지원 입력 의심**\n\n지원 범주의 참고 사진과 차이가 큽니다. "
                            "지원 식물의 잎 한 장이 화면을 채우게 다시 찍어 주세요.")
             else:
-                show_prediction(result[1])
+                show_prediction(result[1], threshold)
         elif image is not None:
             st.info("사진이 준비됐습니다. 사진 입력 영역에서 **잎 사진 분석**을 누르세요.")
         else:

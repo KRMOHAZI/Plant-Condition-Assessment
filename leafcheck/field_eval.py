@@ -13,7 +13,7 @@ from urllib.request import urlopen
 
 from leafcheck import MODEL_NAMES
 from leafcheck.diseases import TOMATO_DISEASES, display_name
-from leafcheck.decision import decision_metrics
+from leafcheck.decision import checkpoint_digest, decision_metrics, load_threshold
 from leafcheck.images import photo_quality_issue, read_image
 
 MANIFEST = Path(__file__).with_name("plantdoc_field.tsv")
@@ -33,11 +33,11 @@ def download_plantdoc(row):
     return content
 
 
-def prepare(output):
-    with MANIFEST.open(encoding="utf-8", newline="") as handle:
+def prepare(output, manifest=MANIFEST):
+    with manifest.open(encoding="utf-8", newline="") as handle:
         photos = {
             Path(row["label"]) / Path(row["source_path"]).name: row
-            for row in csv.DictReader(handle, delimiter="\t") if row["exclusion"] == "-"
+            for row in csv.DictReader(handle, delimiter="\t") if row.get("exclusion", "-") == "-"
         }
     if output.exists():
         existing = {path.relative_to(output) for path in output.rglob("*") if path.is_file()}
@@ -85,7 +85,8 @@ def evaluate(data, artifacts, device):
             raise ValueError(f"{checkpoint} must predict the same four classes as the evaluation set.")
         results[name] = {
             "checkpoint": str(checkpoint),
-            "checkpoint_sha256": sha256(checkpoint.read_bytes()).hexdigest(),
+            "checkpoint_sha256": checkpoint_digest(checkpoint),
+            "decision_threshold": load_threshold(checkpoint),
         }
 
     samples = []
@@ -103,7 +104,7 @@ def evaluate(data, artifacts, device):
         for name, model in models.items():
             label, score = model.predict(image)[0]
             predictions[name] = {"label": label, "score": score}
-        samples.append({"path": relative, "sha256": sha256(content).hexdigest(),
+        samples.append({"path": relative, "sha256": sha256(content).hexdigest(), "pixel_sha256": key[1].hex(),
                         "quality_issue": photo_quality_issue(image),
                         "label": LABELS[target], "predictions": predictions})
 
@@ -118,7 +119,8 @@ def evaluate(data, artifacts, device):
             confusion_matrix=confusion_matrix(expected, predicted, labels=LABELS).tolist(),
             decision=decision_metrics(zip(expected, predicted,
                                           (prediction["score"] for prediction in predictions),
-                                          (sample["quality_issue"] for sample in samples))),
+                                          (sample["quality_issue"] for sample in samples)),
+                                      result["decision_threshold"]),
         )
     return {
         "data": str(data), "device": device, "count": len(samples),

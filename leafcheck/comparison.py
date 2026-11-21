@@ -18,7 +18,9 @@ from leafcheck.images import read_image
 
 MANIFEST = Path(__file__).with_name("reference_examples.tsv")
 ONLINE_MANIFEST = Path(__file__).with_name("online_training_examples.tsv")
-ONLINE_BATCH_SIZE = 152
+EVALUATION_MANIFEST = Path(__file__).with_name("desktop_evaluation.tsv")
+ONLINE_ROUND_SIZE = 152
+ONLINE_DOWNLOAD_LIMIT = 304
 REVISION = "7f7ecc7e1eaca78107e3affe7cb5abd9427e139a"
 REPOSITORY = "spMohanty/PlantVillage-Dataset"
 SOURCE = f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/raw/color"
@@ -72,6 +74,22 @@ class TrainingResult:
     examples: int
     complete: bool
     trained: bool
+    compared: bool = False
+    evaluation: tuple[dict, dict] | None = None
+
+
+@dataclass(frozen=True)
+class DownloadStatus:
+    saved: int
+    total: int
+    next_count: int
+
+
+def photo_key(photo):
+    identity = sha256()
+    identity.update(f"{photo.width}x{photo.height}:".encode())
+    identity.update(photo.tobytes())
+    return identity.hexdigest()
 
 
 def describe(photo):
@@ -113,10 +131,7 @@ def describe(photo):
     with BytesIO() as stream:
         preview.save(stream, format="JPEG", quality=83)
         thumbnail = stream.getvalue()
-    identity = sha256()
-    identity.update(f"{photo.width}x{photo.height}:".encode())
-    identity.update(photo.tobytes())
-    return Photo(identity.hexdigest(), relative.tobytes(), thumbnail)
+    return Photo(photo_key(photo), relative.tobytes(), thumbnail)
 
 
 def manifest(path=None):
@@ -128,20 +143,51 @@ def reference_url(entry):
     return f"{SOURCE}/{quote(label, safe='')}/{quote(filename, safe='')}"
 
 
-def fetch(entry):
-    label, _, checksum = entry
+def pending_downloads(known):
+    base = manifest()
+    extra = manifest(ONLINE_MANIFEST)
+    missing_base = [entry for entry in base if reference_url(entry) not in known]
+    missing_extra = [entry for entry in extra if reference_url(entry) not in known]
+    total = len(base) + len(extra)
+    status = DownloadStatus(total - len(missing_base) - len(missing_extra), total,
+                            len(missing_base) + min(len(missing_extra), ONLINE_DOWNLOAD_LIMIT))
+    return status, missing_base, missing_extra
+
+
+def download_status(database):
+    known = set()
+    if database.is_file():
+        with closing(connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=.25)) as db:
+            known = {source for (source,) in db.execute("SELECT source FROM examples")}
+    return pending_downloads(known)[0]
+
+
+def fetch_content(entry):
+    _, _, checksum = entry
     url = reference_url(entry)
     with urlopen(url, timeout=6) as response:
         content = response.read(1_000_001)
     if len(content) > 1_000_000 or sha256(content).hexdigest() != checksum:
         raise ValueError("Public photo did not match its source checksum.")
+    return content
+
+
+def fetch(entry):
+    content = fetch_content(entry)
     features = describe(read_image(BytesIO(content)))
-    return url, label, features.features, features.thumbnail
+    return reference_url(entry), entry[0], features.features, features.thumbnail
 
 
 def try_reference(entry):
     try:
         return fetch(entry)
+    except (OSError, ValueError):
+        return None
+
+
+def try_evaluation_photo(entry):
+    try:
+        return fetch_content(entry)
     except (OSError, ValueError):
         return None
 
@@ -159,6 +205,9 @@ class Library:
                 CREATE TABLE IF NOT EXISTS feedback (
                     key TEXT PRIMARY KEY, label TEXT NOT NULL, guess TEXT,
                     features BLOB NOT NULL, thumbnail BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS evaluation (
+                    digest TEXT PRIMARY KEY, content BLOB NOT NULL
                 );
             """)
 
@@ -183,17 +232,14 @@ class Library:
                 (photo.key, label, guess, photo.features, photo.thumbnail),
             )
 
-    def fetch_examples(self, progress, cancelled, *, online=False):
+    def fetch_examples(self, progress, cancelled, *, online=False, saving=None):
         with closing(connect(self.path)) as db:
             known = {row[0] for row in db.execute("SELECT source FROM examples")}
-        pending = [entry for entry in manifest() if reference_url(entry) not in known]
+        status, pending, extra = pending_downloads(known)
         if online:
-            extra = manifest(ONLINE_MANIFEST)
-            for start in range(0, len(extra), ONLINE_BATCH_SIZE):
-                batch = [entry for entry in extra[start:start + ONLINE_BATCH_SIZE] if reference_url(entry) not in known]
-                if batch:
-                    pending.extend(batch)
-                    break
+            pending.extend(extra[:ONLINE_DOWNLOAD_LIMIT])
+        if saving:
+            saving(status.saved, status.total, 0)
         if not pending:
             return 0, True
         progress(0, len(pending))
@@ -210,11 +256,44 @@ class Library:
                 with db:
                     downloaded += db.executemany(insert, results).rowcount
                 progress(start + len(batch), len(pending))
+                if saving:
+                    saving(status.saved + downloaded, status.total, downloaded)
                 if not results:
                     break
         return downloaded, all_ok
 
-    def fit(self, settings, training, cancelled, *, force=False):
+    @property
+    def checkpoint(self):
+        return self.path.with_name("image-cnn-v1.pt")
+
+    def restore_model(self, settings):
+        from leafcheck.desktop_model import restore_previous
+
+        return restore_previous(self.checkpoint, settings)
+
+    def evaluation_photos(self, cancelled):
+        entries = manifest(EVALUATION_MANIFEST)
+        with closing(connect(self.path)) as db:
+            cached = {digest: content for digest, content in db.execute("SELECT digest, content FROM evaluation")
+                      if sha256(content).hexdigest() == digest}
+            confirmed = {key for (key,) in db.execute("SELECT key FROM feedback")}
+        missing = [entry for entry in entries if entry[2] not in cached]
+        with closing(connect(self.path)) as db, ThreadPoolExecutor(max_workers=12) as pool:
+            for start in range(0, len(missing), 12):
+                if cancelled():
+                    return []
+                batch = missing[start:start + 12]
+                downloaded = [(entry[2], content) for entry, content
+                              in zip(batch, pool.map(try_evaluation_photo, batch)) if content is not None]
+                with db:
+                    db.executemany("INSERT OR REPLACE INTO evaluation VALUES (?, ?)", downloaded)
+                cached.update(downloaded)
+        if any(digest not in cached for _, _, digest in entries):
+            return []
+        photos = [(label, read_image(BytesIO(cached[digest]))) for label, _, digest in entries]
+        return [(label, image) for label, image in photos if photo_key(image) not in confirmed]
+
+    def fit(self, settings, training, cancelled, *, force=False, review=None):
         refs = []
         with closing(connect(self.path)) as db:
             if settings.use_feedback:
@@ -227,7 +306,7 @@ class Library:
             return None, [], []
 
         if settings.use_public:
-            batches = {reference_url(entry): index // ONLINE_BATCH_SIZE + 1
+            batches = {reference_url(entry): index // ONLINE_ROUND_SIZE + 1
                        for index, entry in enumerate(manifest(ONLINE_MANIFEST))}
             # Prefer recent public batches within each class after confirmed local examples.
             refs.sort(key=lambda row: batches.get(row[0], 0) if row[0] else float("inf"), reverse=True)
@@ -235,16 +314,30 @@ class Library:
         from leafcheck.desktop_model import load_or_train, select_examples
 
         examples = select_examples(refs, settings.example_limit)
-        model, labels = load_or_train(self.path.with_name("image-cnn-v1.pt"), examples, settings,
-                                     training, cancelled, force=force)
+        model, labels = load_or_train(self.checkpoint, examples, settings,
+                                     training, cancelled, force=force, review=review)
         return model, labels, examples
 
-    def train_online(self, settings, fetching, training, cancelled):
-        downloaded, complete = self.fetch_examples(fetching, cancelled, online=True)
-        model, _, examples = self.fit(settings, training, cancelled, force=True)
-        return TrainingResult(downloaded, len(examples), complete, model is not None)
+    def train_online(self, settings, fetching, training, cancelled, *, evaluating=None, saving=None):
+        from leafcheck.desktop_model import validation_counts
 
-    def compare(self, image, settings, fetching, training, cancelled):
+        compared, evaluation = False, None
+
+        def review(before, before_labels, after, after_labels):
+            nonlocal compared, evaluation
+            compared = True
+            if evaluating:
+                evaluating()
+            photos = self.evaluation_photos(cancelled)
+            if photos and not cancelled():
+                evaluation = (validation_counts(before, before_labels, photos, cancelled),
+                              validation_counts(after, after_labels, photos, cancelled))
+
+        downloaded, complete = self.fetch_examples(fetching, cancelled, online=True, saving=saving)
+        model, _, examples = self.fit(settings, training, cancelled, force=True, review=review)
+        return TrainingResult(downloaded, len(examples), complete, model is not None, compared, evaluation)
+
+    def compare(self, image, settings, fetching, training, cancelled, *, saving=None):
         photo = describe(image)
         notice = ""
         with closing(connect(self.path)) as db:
@@ -252,7 +345,7 @@ class Library:
         if confirmed:
             return Comparison(photo, None, [], confirmed[0], "저장된 정답을 불러왔습니다.")
         if settings.use_public:
-            _, complete = self.fetch_examples(fetching, cancelled)
+            _, complete = self.fetch_examples(fetching, cancelled, saving=saving)
             if not complete:
                 notice = "공개 사진을 모두 받지 못했습니다. 받은 자료를 사용합니다."
         model, labels, examples = self.fit(settings, training, cancelled)

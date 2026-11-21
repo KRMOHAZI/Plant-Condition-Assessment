@@ -7,7 +7,8 @@ from tempfile import NamedTemporaryFile
 
 from leafcheck.devices import DEVICE_LABELS
 
-EXAMPLE_LIMITS = (256, 512, 1024)
+EXAMPLE_LIMITS = (256, 512, 1024, 2304, 3072)
+DEFAULT_EXAMPLE_LIMIT = 2304
 EPOCHS = (12, 24, 36)
 WEIGHT_DECAY = {"balanced": .0005, "conservative": .01}
 
@@ -16,7 +17,7 @@ WEIGHT_DECAY = {"balanced": .0005, "conservative": .01}
 class AnalysisSettings:
     use_public: bool = True
     use_feedback: bool = True
-    example_limit: int = 1024
+    example_limit: int = DEFAULT_EXAMPLE_LIMIT
     preset: str = "balanced"
     epochs: int = 24
     device: str = "cpu"

@@ -6,12 +6,13 @@ import traceback
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from sqlite3 import Error as DatabaseError
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QPushButton,
+    QFrame, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -37,6 +38,11 @@ QLabel#preview {
 }
 QLabel#result { color: #1c6045; font-size: 23px; font-weight: bold; }
 QLabel#error { color: #a13328; }
+QProgressBar {
+    background: #edf4ef; border: 1px solid #bed2c2; border-radius: 6px;
+    color: #1c342c; min-height: 21px; text-align: center;
+}
+QProgressBar::chunk { background: #bedfc7; border-radius: 5px; }
 QPushButton, QComboBox {
     background: #ffffff; border: 1px solid #9cb7a7; border-radius: 7px; padding: 7px 12px;
     min-height: 24px; color: #1c342c;
@@ -210,23 +216,28 @@ class Analysis(QThread):
     completed = Signal(object)
     failed = Signal(str)
     fetching = Signal(int, int)
+    saving = Signal(int, int, int)
     training = Signal(int, int, int)
+    evaluating = Signal()
 
-    def __init__(self, library, image, settings, parent):
+    def __init__(self, library, image, settings, parent, *, restore=False):
         super().__init__(parent)
         self.library = library
         self.image = image
         self.settings = settings
+        self.restore = restore
 
     def run(self):
         try:
-            if self.settings.device == "cuda":
+            if not self.restore and self.settings.device == "cuda":
                 resolve_device("cuda")
             arguments = self.settings, self.fetching.emit, self.training.emit, self.isInterruptionRequested
-            if self.image is None:
-                result = self.library.train_online(*arguments)
+            if self.restore:
+                result = self.library.restore_model(self.settings)
+            elif self.image is None:
+                result = self.library.train_online(*arguments, evaluating=self.evaluating.emit, saving=self.saving.emit)
             else:
-                result = self.library.compare(self.image, *arguments)
+                result = self.library.compare(self.image, *arguments, saving=self.saving.emit)
         except DeviceUnavailableError as error:
             self.failed.emit(str(error))
         except Exception:
@@ -516,9 +527,19 @@ class LeafCheck(QMainWindow):
         layout.addWidget(self.open_button)
         self.sources = wrapping(role="muted")
         layout.addWidget(self.sources)
+        self.download_progress = QProgressBar()
+        self.download_progress.setAccessibleName("PlantVillage 공개 사진 다운로드 진행률")
+        layout.addWidget(self.download_progress)
+        self.download_note = wrapping(role="muted")
+        layout.addWidget(self.download_note)
         self.train = QPushButton("온라인 자료로 학습")
         self.train.clicked.connect(self.start_training)
         layout.addWidget(self.train)
+        self.restore_model = QPushButton("이전 모델 복원")
+        self.restore_model.setToolTip("마지막 온라인 학습 직전의 모델을 불러옵니다.")
+        self.restore_model.clicked.connect(self.start_restore)
+        self.restore_model.setEnabled(self.database.with_name("image-cnn-v1.pt").is_file())
+        layout.addWidget(self.restore_model)
         self.update_sources()
         self.analyze = QPushButton("잎 사진 분석하기")
         self.analyze.setObjectName("primary")
@@ -537,6 +558,35 @@ class LeafCheck(QMainWindow):
         self.train.setEnabled(self.settings.use_public)
         self.train.setToolTip("PlantVillage 공개 사진을 모아 CNN을 학습합니다." if self.settings.use_public
                               else "설정에서 PlantVillage 공개 사진을 켜면 온라인 자료를 받을 수 있습니다.")
+        self.refresh_download_status()
+
+    def set_download_progress(self, saved, total):
+        self.download_progress.setRange(0, total)
+        self.download_progress.setValue(saved)
+        self.download_progress.setFormat(f"저장 {saved:,} / {total:,}장")
+
+    def refresh_download_status(self):
+        enabled = self.settings.use_public
+        self.download_note.setVisible(enabled)
+        self.download_progress.hide()
+        if not enabled:
+            return
+        try:
+            from leafcheck.comparison import download_status
+
+            status = download_status(self.database)
+        except (OSError, DatabaseError, ImportError, ValueError):
+            self.download_note.setText("저장된 공개 사진 장수를 확인할 수 없습니다.")
+            return
+        self.set_download_progress(status.saved, status.total)
+        self.download_progress.show()
+        if status.next_count == 0:
+            self.download_note.setText("모든 공개 사진을 저장했습니다. 온라인 학습은 저장된 사진으로 진행합니다.")
+        elif status.saved:
+            self.download_note.setText(f"남은 {status.total - status.saved:,}장 · 다음 온라인 학습에서 최대 "
+                                       f"{status.next_count:,}장 이어받기")
+        else:
+            self.download_note.setText(f"첫 온라인 학습에서 최대 {status.next_count:,}장 다운로드")
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self.settings_path, self)
@@ -668,18 +718,23 @@ class LeafCheck(QMainWindow):
         if self.settings.use_public:
             self.start_operation(online=True)
 
-    def start_operation(self, *, online):
+    def start_restore(self):
+        self.start_operation(online=False, restore=True)
+
+    def start_operation(self, *, online, restore=False):
         if not self.open_button.isEnabled():
             return
         self.clear_result()
-        self.message.setText("온라인 학습 자료를 확인하는 중…" if online else "참고 자료를 확인하는 중…")
+        self.message.setText("이전 모델을 확인하는 중…" if restore else
+                             "온라인 학습 자료를 확인하는 중…" if online else "참고 자료를 확인하는 중…")
         self.open_button.setEnabled(False)
         self.train.setEnabled(False)
+        self.restore_model.setEnabled(False)
         self.analyze.setEnabled(False)
         self.settings_button.setEnabled(False)
-        QTimer.singleShot(0, lambda: self.start_worker(online))
+        QTimer.singleShot(0, lambda: self.start_worker(online, restore))
 
-    def start_worker(self, online):
+    def start_worker(self, online, restore=False):
         if self.close_when_finished:
             self.finish_analysis()
             return
@@ -689,22 +744,33 @@ class LeafCheck(QMainWindow):
                 self.library = Library(self.database)
         except Exception:
             traceback.print_exc()
-            self.operation_failed(online)
+            self.operation_failed(online, restore=restore)
             self.finish_analysis()
             return
-        self.worker = Analysis(self.library, None if online else self.image, self.settings, self)
-        self.worker.completed.connect(self.show_training_result if online else self.show_result)
-        self.worker.failed.connect(lambda message: self.operation_failed(online, message))
+        self.worker = Analysis(self.library, None if online else self.image, self.settings, self, restore=restore)
+        handler = self.show_restore_result if restore else self.show_training_result if online else self.show_result
+        self.worker.completed.connect(handler)
+        self.worker.failed.connect(lambda message: self.operation_failed(online, message, restore=restore))
         self.worker.fetching.connect(self.show_progress)
+        self.worker.saving.connect(self.show_saved_progress)
         self.worker.training.connect(self.show_training_progress)
+        self.worker.evaluating.connect(self.show_evaluation_progress)
         self.worker.finished.connect(self.finish_analysis)
         self.worker.start()
 
     def show_progress(self, checked, total):
-        self.message.setText(f"PlantVillage 공개 사진을 모으는 중… {checked}/{total}")
+        self.message.setText(f"PlantVillage 공개 사진 확인 중… {checked:,}/{total:,}장")
+
+    def show_saved_progress(self, saved, total, downloaded):
+        self.set_download_progress(saved, total)
+        self.download_progress.show()
+        self.download_note.setText(f"이번 실행에서 {downloaded:,}장 추가 저장")
 
     def show_training_progress(self, epoch, total, count):
         self.message.setText(f"CNN 학습 중… {epoch}/{total}회 · 사진 {count}장")
+
+    def show_evaluation_progress(self):
+        self.message.setText("같은 평가 사진으로 학습 전후 모델을 비교하는 중…")
 
     def show_training_result(self, result):
         if result.trained:
@@ -715,9 +781,37 @@ class LeafCheck(QMainWindow):
             self.message.setText("학습에 필요한 식물·상태 범주를 두 가지 이상 확보한 뒤 다시 시도하세요.")
         received = f"새 공개 사진 {result.downloaded}장 저장" if result.downloaded else "저장된 공개 사진 사용"
         if not result.complete:
-            received = f"공개 사진 일부를 받지 못했습니다. {received}"
+            received = f"공개 사진 일부를 받지 못했습니다. {received} · 다음 실행에서 남은 사진부터 이어받습니다."
         self.summary.setText(received)
+        if result.trained:
+            if result.evaluation:
+                self.show_training_comparison(*result.evaluation)
+            elif result.compared:
+                self.details.setText("비교에 사용할 평가 사진을 확보하지 못했습니다. 이전 모델은 복원할 수 있습니다.")
+            else:
+                self.details.setText("첫 모델을 학습했습니다. 다음 온라인 학습에서 결과를 비교합니다.")
         self.refresh_summary()
+
+    def show_training_comparison(self, before, after):
+        lines = [f"학습 전후 비교 · 평가 사진 {before['total']}장"]
+        for name, counts in (("이전 모델", before), ("새 모델", after)):
+            total, judged = counts["total"], counts["judged"]
+            accuracy = f"{counts['correct'] / judged:.1%} ({counts['correct']}/{judged})" if judged else "판별 0건"
+            lines.append(f"{name} · 보류 전 정확도 {counts['top_correct'] / total:.1%} · "
+                         f"판별률 {judged / total:.1%} ({judged}/{total}) · 판별 정확도 {accuracy}")
+        declined = [f"{display_name(label)} {count}/{total} → {after['per_class'][label][0]}/{total}"
+                    for label, (count, total) in before["per_class"].items()
+                    if after["per_class"][label][0] < count]
+        if declined:
+            lines.extend(["보류 전 정답이 줄어든 범주", *declined])
+        self.details.setText("\n".join(lines))
+
+    def show_restore_result(self, restored):
+        if restored:
+            self.category.setText("이전 모델 복원 완료")
+            self.message.setText("다음 사진 분석부터 복원한 모델을 사용합니다.")
+        else:
+            self.message.setText("현재 학습 자료 설정으로 복원할 수 있는 이전 모델이 없습니다.")
 
     def show_result(self, result):
         from leafcheck.images import read_image
@@ -777,9 +871,10 @@ class LeafCheck(QMainWindow):
         accuracy = f" · 직접 확인한 첫 후보 {correct}/{measured}건 일치" if measured else ""
         self.statistics.setText(f"저장된 공개 사진 {public}장 · 내가 확인한 사진 {remembered}장{accuracy}")
 
-    def operation_failed(self, online, message=""):
+    def operation_failed(self, online, message="", *, restore=False):
         self.message.setText(message or (
-            "온라인 학습을 완료할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
+            "이전 모델을 복원할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
+            if restore else "온라인 학습을 완료할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
             if online else "사진을 분석할 수 없습니다. 저장 공간이나 앱 실행 기록을 확인하세요."
         ))
 
@@ -792,7 +887,9 @@ class LeafCheck(QMainWindow):
             self.close()
             return
         self.settings_button.setEnabled(True)
+        self.refresh_download_status()
         self.train.setEnabled(self.settings.use_public)
+        self.restore_model.setEnabled(self.database.with_name("image-cnn-v1.pt").is_file())
         self.analyze.setEnabled(self.image is not None and self.quality_issue is None)
 
     def closeEvent(self, event):
