@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -141,7 +142,20 @@ def manifest(path=None):
 
 def reference_url(entry):
     label, filename, _ = entry
-    return f"{SOURCE}/{quote(label, safe='')}/{quote(filename, safe='')}"
+    return encoded_reference_url(SOURCE, label, filename)
+
+
+@lru_cache(maxsize=4096)
+def encoded_reference_url(source, label, filename):
+    return f"{source}/{quote(label, safe='')}/{quote(filename, safe='')}"
+
+
+def file_stamp(path):
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def pending_downloads(known):
@@ -196,6 +210,8 @@ def try_evaluation_photo(entry):
 class Library:
     def __init__(self, path):
         self.path = Path(path)
+        self.wal = self.path.with_name(f"{self.path.name}-wal")
+        self.fitted_model = None
         self.directml_session = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(connect(self.path)) as db:
@@ -233,6 +249,7 @@ class Library:
                    ON CONFLICT(key) DO UPDATE SET label=excluded.label""",
                 (photo.key, label, guess, photo.features, photo.thumbnail),
             )
+        self.fitted_model = None
 
     def fetch_examples(self, progress, cancelled, *, online=False, saving=None):
         with closing(connect(self.path)) as db:
@@ -256,7 +273,10 @@ class Library:
                 results = [result for result in pool.map(try_reference, batch) if result]
                 all_ok = all_ok and len(results) == len(batch)
                 with db:
-                    downloaded += db.executemany(insert, results).rowcount
+                    saved = db.executemany(insert, results).rowcount
+                if saved:
+                    self.fitted_model = None
+                downloaded += saved
                 progress(start + len(batch), len(pending))
                 if saving:
                     saving(status.saved + downloaded, status.total, downloaded)
@@ -271,7 +291,11 @@ class Library:
     def restore_model(self, settings):
         from leafcheck.desktop_model import restore_previous
 
-        return restore_previous(self.checkpoint, settings)
+        restored = restore_previous(self.checkpoint, settings)
+        if restored:
+            self.fitted_model = None
+            self.directml_session = None
+        return restored
 
     def evaluation_photos(self, cancelled):
         entries = manifest(EVALUATION_MANIFEST)
@@ -295,7 +319,7 @@ class Library:
         photos = [(label, read_image(BytesIO(cached[digest]))) for label, _, digest in entries]
         return [(label, image) for label, image in photos if photo_key(image) not in confirmed]
 
-    def fit(self, settings, training, cancelled, *, force=False, review=None):
+    def training_examples(self, settings):
         refs = []
         with closing(connect(self.path)) as db:
             if settings.use_feedback:
@@ -304,21 +328,37 @@ class Library:
                 ))
             if settings.use_public:
                 refs.extend(db.execute("SELECT source, label, features, thumbnail FROM examples ORDER BY source"))
-        if len({row[1] for row in refs}) < 2 or cancelled():
-            return None, [], []
-
         if settings.use_public:
             batches = {reference_url(entry): index // ONLINE_ROUND_SIZE + 1
                        for index, entry in enumerate(manifest(ONLINE_MANIFEST))}
             # Prefer recent public batches within each class after confirmed local examples.
             refs.sort(key=lambda row: batches.get(row[0], 0) if row[0] else float("inf"), reverse=True)
+        return refs
 
+    def fit_revision(self, settings):
+        return (settings, file_stamp(self.path), file_stamp(self.wal), file_stamp(self.checkpoint),
+                file_stamp(ONLINE_MANIFEST) if settings.use_public else None)
+
+    def fit(self, settings, training, cancelled, *, force=False, review=None):
+        if cancelled():
+            return None, [], []
+        revision = self.fit_revision(settings)
+        if not force and self.fitted_model is not None and self.fitted_model[0] == revision:
+            return self.fitted_model[1]
+        self.fitted_model = None
+        refs = self.training_examples(settings)
+        if len({row[1] for row in refs}) < 2 or cancelled():
+            return None, [], []
         from leafcheck.desktop_model import load_or_train, select_examples
 
         examples = select_examples(refs, settings.example_limit)
         model, labels = load_or_train(self.checkpoint, examples, settings,
                                      training, cancelled, force=force, review=review)
-        return model, labels, examples
+        result = model, labels, examples
+        # Only cache an existing checkpoint read against an unchanged library.
+        if not force and model is not None and self.fit_revision(settings) == revision:
+            self.fitted_model = revision, result
+        return result
 
     def train_online(self, settings, fetching, training, cancelled, *, evaluating=None, saving=None):
         from leafcheck.desktop_model import validation_counts
@@ -368,8 +408,7 @@ class Library:
         else:
             from leafcheck.windows_directml import DirectMLPredictor
 
-            checkpoint = self.checkpoint.stat()
-            key = (checkpoint.st_mtime_ns, checkpoint.st_size, adapter.index)
+            key = (file_stamp(self.checkpoint), adapter.index)
             if self.directml_session is None or self.directml_session[0] != key:
                 self.directml_session = (key, DirectMLPredictor(model, adapter))
             predictions, box = self.directml_session[1].predict(model, labels, image)

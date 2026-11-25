@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.3.1"
 INSTALLER_NAME = f"LeafCheck-Setup-{APP_VERSION}.exe"
 PYTHON_VERSION = "3.12.10"
 PYTHON_PACKAGE = (
@@ -69,6 +69,11 @@ def install_packages(runtime, work):
     for dll in install.glob("*.dll"):
         shutil.copy2(dll, runtime / dll.name)
     trim_qt(install / "PySide6")
+    # The ONNX exporter uses the runtime modules and compiled bindings, not the upstream test corpus.
+    for relative in ("onnx/backend/test", "onnx/test"):
+        tests = install / relative
+        if tests.is_dir():
+            shutil.rmtree(tests)
     shutil.copytree(install, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("bin", "Scripts"))
 
 
@@ -213,7 +218,10 @@ def build(output, go, makensis, torch_wheel=None):
         )
         shutil.copy2(HERE / "installer.nsi", work)
         write_install_inventory(work, bundle)
-        subprocess.run([makensis, "-V3", f"-DAPP_VERSION={APP_VERSION}", "installer.nsi"], cwd=work, check=True)
+        version_parts = APP_VERSION.split(".")
+        windows_version = ".".join(version_parts + ["0"] * (4 - len(version_parts)))
+        subprocess.run([makensis, "-V3", f"-DAPP_VERSION={APP_VERSION}",
+                        f"-DWINDOWS_VERSION={windows_version}", "installer.nsi"], cwd=work, check=True)
         (work / INSTALLER_NAME).replace(output)
     print(f"Created {output}")
 

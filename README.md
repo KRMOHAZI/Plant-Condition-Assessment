@@ -4,17 +4,17 @@ LeafCheck는 잎 사진으로 **식물 종류와 잎의 상태**를 예측하는
 
 | 사용 목적 | 시작하기 |
 | --- | --- |
-| Windows에서 잎 사진 분석 및 온라인 학습 | [Windows 설치 프로그램 1.8.3](#windows-설치-프로그램) |
+| Windows에서 잎 사진 분석 및 온라인 학습 | [Windows 설치 프로그램 1.8.3.1](#windows-설치-프로그램) |
 | 웹에서 토마토 예시 사진 분석 및 CNN·MobileNetV2 비교 | [개발 환경 설치](#개발-환경-설치) → [빠른 토마토 데모](#빠른-토마토-데모) |
 | 실제 사진으로 성능 확인 | [PlantDoc 평가](#현장-사진-평가용-파일럿) 또는 [직접 촬영한 사진 평가](#직접-촬영한-사진으로-별도-평가하기) |
 
-**1.8.3** Windows 앱은 DirectML을 설치판에 포함합니다. GPU로 사진을 분석할 때 별도 실행 파일을 다운로드하거나 앱을 다시 시작할 필요가 없습니다. 앱은 분석에 사용하는 GPU 이름과 온라인 학습 장치를 각각 표시합니다. 정확도 그래프는 보류 전 정확도, 판별률, 판별 정확도를 같은 0~100% 눈금에서 보여 줍니다.
+**1.8.3.1**은 반복 분석에서 준비된 모델을 재사용하고, 학습 입력의 중복 메모리 할당을 줄입니다. 설치판에 DirectML이 포함되어 GPU로 사진을 분석할 때 별도 실행 파일을 다운로드하거나 앱을 다시 시작할 필요가 없습니다. 앱은 분석 GPU 이름과 온라인 학습 장치를 각각 표시합니다. 정확도 그래프는 보류 전 정확도, 판별률, 판별 정확도를 같은 0~100% 눈금에서 보여 줍니다.
 
 ## 설치와 실행
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.8.3.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/blob/windows-download/LeafCheck-Setup-1.8.3.exe)
+[LeafCheck-Setup-1.8.3.1.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/blob/windows-download/LeafCheck-Setup-1.8.3.1.exe)
 
 GitHub 파일 페이지에서 **Download raw file**을 눌러 설치 파일을 받으세요.
 
@@ -46,7 +46,7 @@ Windows 앱은 첫 분석에서 PlantVillage 공개 사진 912장(14개 작물, 
 
 #### Windows 개발 환경과 실행 장치
 
-Windows 설치판 1.8.3에서는 **설정 → 분류기 → 실행 장치 → GPU (DirectML)**를 선택해 사진 분석에 GPU를 사용할 수 있습니다. DirectX 12를 지원하는 그래픽 장치와 드라이버가 필요합니다. 설정과 사진 화면에서 분석에 사용하는 GPU 이름과 **온라인 학습 · CPU**를 함께 표시합니다.
+Windows 설치판에서는 **설정 → 분류기 → 실행 장치 → GPU (DirectML)**를 선택해 사진 분석에 GPU를 사용할 수 있습니다. DirectX 12를 지원하는 그래픽 장치와 드라이버가 필요합니다. 설정과 사진 화면에서 분석에 사용하는 GPU 이름과 **온라인 학습 · CPU**를 함께 표시합니다.
 
 **GPU (CUDA)**는 이미 준비된 CUDA 환경을 재사용해 학습과 분석에 GPU를 사용합니다. 새 설치에서 별도 GPU 환경 준비 없이 사진 분석을 하려면 **GPU (DirectML)**를 선택하세요.
 
@@ -78,9 +78,9 @@ python -m pip install Pillow
 python packaging/windows/build.py
 ```
 
-출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올립니다. GitHub 파일 한도를 넘는 설치 파일은 Git LFS로 저장합니다. 배포 후 이 README의 다운로드 이름과 링크를 갱신합니다.
+출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올립니다. 배포 브랜치에는 최신 설치 파일을 한 개만 유지합니다. GitHub 파일 한도를 넘는 설치 파일은 Git LFS로 저장합니다. 배포 후 이 README의 다운로드 이름과 링크를 갱신합니다.
 
-1.8.3 설치 파일의 SHA-256은 `3fa3221e50ce999f099e580c7e70a829d0c1b75b4cc8d6ceda2ea722eb239ad3`입니다.
+1.8.3.1 설치 파일의 SHA-256은 `a7d2d67c4b6f60b9a16b72f8e55b7e6e6d54a179a40cf144b7bb03e897957a30`입니다.
 
 ### Windows 앱에서 ChatGPT 계정 연결
 

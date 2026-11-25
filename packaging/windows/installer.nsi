@@ -16,7 +16,7 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
-VIProductVersion "${APP_VERSION}.0"
+VIProductVersion "${WINDOWS_VERSION}"
 VIAddVersionKey /LANG=1042 "ProductName" "LeafCheck"
 VIAddVersionKey /LANG=1042 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=1042 "FileDescription" "LeafCheck 설치 프로그램"

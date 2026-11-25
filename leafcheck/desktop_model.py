@@ -147,7 +147,11 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
                 baseline = None
 
         progress(0, settings.epochs, len(examples))
-        pixels = torch.stack([model_input(read_image(BytesIO(row[3]))) for row in examples])
+        pixels = torch.empty((len(examples), 3, SIZE, SIZE), dtype=torch.float32)
+        for index, (_, _, _, thumbnail) in enumerate(examples):
+            if cancelled():
+                return None, labels
+            pixels[index].copy_(model_input(read_image(BytesIO(thumbnail))))
         label_ids = {label: index for index, label in enumerate(labels)}
         targets = torch.tensor([label_ids[row[1]] for row in examples], dtype=torch.long)
         model.to(device)
