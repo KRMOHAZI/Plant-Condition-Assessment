@@ -14,6 +14,14 @@ def cuda_available():
     return torch.cuda.is_available()
 
 
+def cuda_device_name():
+    import torch
+
+    if cuda_available():
+        return torch.cuda.get_device_name(torch.cuda.current_device())
+    return None
+
+
 def resolve_device(requested):
     import torch
 

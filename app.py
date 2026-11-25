@@ -16,7 +16,7 @@ from PIL import Image, UnidentifiedImageError
 
 from leafcheck import MODEL_NAMES
 from leafcheck.decision import ABSTAIN_TITLE, MIN_MODEL_SCORE, RETAKE_MESSAGE, load_threshold, should_abstain, threshold_path
-from leafcheck.devices import DEVICE_LABELS, cuda_available
+from leafcheck.devices import DEVICE_LABELS, cuda_available, cuda_device_name
 from leafcheck.diseases import (
     TOMATO_DISEASES, condition_name, display_name, health_status, label_parts, plant_name,
 )
@@ -169,6 +169,10 @@ def diagnosis(reports):
                     st.caption("GPU를 사용하려면 NVIDIA 드라이버와 CUDA 지원 PyTorch가 필요합니다.")
                 revision = path.stat().st_mtime_ns
                 predictor = load_predictor(path, revision, device)
+                if device == "cuda":
+                    name = cuda_device_name()
+                    if name:
+                        st.caption(f"사용 중인 GPU · {name}")
                 profile = threshold_path(path)
                 if profile.is_file():
                     threshold = model_threshold(path, revision, profile.stat().st_mtime_ns)

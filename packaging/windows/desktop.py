@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
@@ -18,9 +18,12 @@ from PySide6.QtWidgets import (
 
 from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE
 from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
-from leafcheck.devices import DEVICE_LABELS, DeviceUnavailableError, cuda_available, resolve_device
+from leafcheck.devices import DEVICE_LABELS, DeviceUnavailableError, cuda_device_name, resolve_device
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
 from leafcheck.settings import AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
+from leafcheck.windows_cuda import (
+    RESTART_EXIT_CODE, compatible_gpu_name, is_installed_app, prepare_runtime, runtime_path, runtime_ready,
+)
 
 DATA_DIRECTORY = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "LeafCheck"
 IMAGE_FILTER = "잎 사진 (*.jpg *.jpeg *.png *.webp)"
@@ -292,6 +295,38 @@ class Analysis(QThread):
             self.completed.emit(result)
 
 
+def active_gpu_name():
+    try:
+        return cuda_device_name()
+    except (ImportError, OSError, RuntimeError):
+        traceback.print_exc()
+        return None
+
+
+class GPUPreparation(QThread):
+    progress = Signal(int, str)
+
+    def __init__(self, data_directory, parent):
+        super().__init__(parent)
+        self.data_directory = data_directory
+        self.name = None
+        self.error = None
+
+    def run(self):
+        try:
+            python = Path(sys.executable).with_name("python.exe")
+            self.name = prepare_runtime(self.data_directory, python, self.progress.emit,
+                                        self.isInterruptionRequested)
+        except InterruptedError:
+            pass
+        except (OSError, ValueError, RuntimeError) as error:
+            traceback.print_exc()
+            self.error = str(error)
+        except Exception:
+            traceback.print_exc()
+            self.error = "GPU 실행 환경을 준비할 수 없습니다. 앱 실행 기록을 확인해 주세요."
+
+
 class FeedbackDialog(QDialog):
     def __init__(self, labels, initial, parent):
         super().__init__(parent)
@@ -360,10 +395,14 @@ class SettingsDialog(QDialog):
     def __init__(self, settings, path, parent):
         super().__init__(parent)
         self.path = path
+        self.preparation = None
+        self.preparation_cancelled = False
+        self.pending_settings = None
+        self.restart_required = False
         self.setObjectName("preferences")
         self.setWindowTitle("분석 설정")
-        self.setMinimumSize(580, 470)
-        self.resize(690, 490)
+        self.setMinimumSize(580, 500)
+        self.resize(690, 570)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 17, 18, 15)
         layout.setSpacing(12)
@@ -375,22 +414,27 @@ class SettingsDialog(QDialog):
         navigation.setAccessibleName("설정 항목")
         navigation.setFixedWidth(132)
         navigation.addItems(["학습 자료", "분류기"])
+        for index in range(navigation.count()):
+            navigation.item(index).setSizeHint(QSize(0, 48))
         content.addWidget(navigation)
-        pages = QStackedWidget()
-        content.addWidget(pages, 1)
-        pages.addWidget(self.sources_panel())
-        pages.addWidget(self.classifier_panel())
-        navigation.currentRowChanged.connect(pages.setCurrentIndex)
+        self.settings_pages = QStackedWidget()
+        content.addWidget(self.settings_pages, 1)
+        self.settings_pages.addWidget(self.sources_panel())
+        self.settings_pages.addWidget(self.classifier_panel())
+        navigation.currentRowChanged.connect(self.settings_pages.setCurrentIndex)
         navigation.setCurrentRow(0)
 
         self.error = wrapping(role="error")
         self.error.hide()
         layout.addWidget(self.error)
+        self.gpu_progress = QProgressBar()
+        self.gpu_progress.hide()
+        layout.addWidget(self.gpu_progress)
         actions = QHBoxLayout()
         layout.addLayout(actions)
-        reset = QPushButton("기본값 복원")
-        reset.clicked.connect(lambda: self.populate(AnalysisSettings()))
-        actions.addWidget(reset)
+        self.reset_button = QPushButton("기본값 복원")
+        self.reset_button.clicked.connect(lambda: self.populate(AnalysisSettings()))
+        actions.addWidget(self.reset_button)
         actions.addStretch()
         cancel = QPushButton("취소")
         cancel.clicked.connect(self.reject)
@@ -422,14 +466,21 @@ class SettingsDialog(QDialog):
         device_layout = QFormLayout()
         self.device = QComboBox()
         self.device.setAccessibleName("실행 장치")
-        self.gpu_available = cuda_available()
+        self.active_gpu = active_gpu_name()
+        self.detected_gpu = self.active_gpu or compatible_gpu_name()
+        self.gpu_available = self.detected_gpu is not None
         for value, name in DEVICE_LABELS.items():
             self.device.addItem(name, value)
         if not self.gpu_available:
             self.device.model().item(self.device.findData("cuda")).setEnabled(False)
-            self.device.setToolTip("GPU를 사용하려면 NVIDIA 드라이버와 CUDA 지원 PyTorch가 필요합니다.")
+            self.device.setToolTip("GPU를 사용하려면 호환 NVIDIA GPU와 최신 드라이버가 필요합니다."
+                                   if is_installed_app() else
+                                   "GPU를 사용하려면 CUDA 지원 PyTorch와 NVIDIA 드라이버가 필요합니다.")
         device_layout.addRow("실행 장치", self.device)
         layout.addLayout(device_layout)
+        self.gpu_note = wrapping(role="muted")
+        layout.addWidget(self.gpu_note)
+        self.device.currentIndexChanged.connect(self.update_gpu_note)
         limit_label = label("최대 학습 사례")
         self.limit = QComboBox()
         self.limit.setAccessibleName("최대 학습 사례")
@@ -458,8 +509,13 @@ class SettingsDialog(QDialog):
         layout.addWidget(preset_label)
         layout.addWidget(self.preset)
         layout.addWidget(wrapping("강도를 높이면 일부 사례에 지나치게 맞춰지는 정도를 줄입니다.", "muted"))
+        for combo in (self.device, self.limit, self.epochs, self.preset):
+            combo.setMinimumHeight(40)
         layout.addStretch(1)
-        return card
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(card)
+        return scroll
 
     def populate(self, settings):
         self.public.setChecked(settings.use_public)
@@ -469,24 +525,96 @@ class SettingsDialog(QDialog):
         self.epochs.setCurrentIndex(self.epochs.findData(settings.epochs))
         device = settings.device if self.gpu_available else "cpu"
         self.device.setCurrentIndex(self.device.findData(device))
+        self.update_gpu_note()
         self.validate_sources()
+
+    def update_gpu_note(self):
+        if self.device.currentData() != "cuda":
+            self.gpu_note.hide()
+            return
+        if self.active_gpu:
+            message = f"사용할 GPU · {self.active_gpu}"
+        elif runtime_ready(runtime_path(self.path.parent)):
+            message = f"감지된 GPU · {self.detected_gpu}\n저장하면 GPU를 확인한 뒤 앱을 다시 엽니다."
+        else:
+            message = (f"감지된 GPU · {self.detected_gpu}\n"
+                       "저장하면 GPU 실행 파일 약 3.46 GB를 자동으로 받고 앱을 다시 엽니다.")
+        self.gpu_note.setText(message)
+        self.gpu_note.show()
 
     def validate_sources(self):
         valid = self.public.isChecked() or self.feedback.isChecked()
-        self.save_button.setEnabled(valid)
+        self.save_button.setEnabled(valid and self.preparation is None)
         self.error.setText("" if valid else "학습 자료를 하나 이상 선택하세요.")
         self.error.setVisible(not valid)
         return valid
 
     def accept(self):
-        if not self.validate_sources():
+        if self.preparation is not None or not self.validate_sources():
             return
         settings = AnalysisSettings(self.public.isChecked(), self.feedback.isChecked(),
                                     self.limit.currentData(), self.preset.currentData(), self.epochs.currentData(),
                                     self.device.currentData())
+        if settings.device == "cuda" and not self.active_gpu:
+            self.pending_settings = settings
+            self.preparation_cancelled = False
+            self.preparation = GPUPreparation(self.path.parent, self)
+            self.preparation.progress.connect(self.show_gpu_progress)
+            self.preparation.finished.connect(self.finish_gpu_preparation)
+            self.save_button.setEnabled(False)
+            self.settings_pages.setEnabled(False)
+            self.reset_button.setEnabled(False)
+            self.show_gpu_progress(-1, "GPU 실행 환경 준비 중")
+            self.preparation.start()
+            return
+        if settings.device == "cpu" and not self.active_gpu and str(runtime_path(self.path.parent)) in sys.path:
+            self.restart_required = True
+        self.save_selection(settings)
+
+    def show_gpu_progress(self, percent, message):
+        if self.preparation_cancelled:
+            return
+        self.gpu_progress.setRange(0, 0 if percent < 0 else 100)
+        self.gpu_progress.setFormat(message if percent < 0 else f"{message} · %p%")
+        if percent >= 0:
+            self.gpu_progress.setValue(percent)
+        self.gpu_progress.show()
+        self.gpu_note.setText(message)
+        self.gpu_note.show()
+
+    def reject(self):
+        if self.preparation is not None:
+            self.preparation_cancelled = True
+            self.preparation.requestInterruption()
+            self.gpu_progress.setRange(0, 0)
+            self.gpu_note.setText("GPU 환경 준비를 취소하는 중…")
+            return
+        super().reject()
+
+    def finish_gpu_preparation(self):
+        worker = self.preparation
+        self.preparation = None
+        worker.deleteLater()
+        self.gpu_progress.hide()
+        self.settings_pages.setEnabled(True)
+        self.reset_button.setEnabled(True)
+        if self.preparation_cancelled:
+            super().reject()
+            return
+        self.validate_sources()
+        self.update_gpu_note()
+        if not worker.name:
+            self.error.setText(worker.error or "GPU 실행 환경을 준비할 수 없습니다.")
+            self.error.show()
+            return
+        self.restart_required = True
+        self.save_selection(self.pending_settings)
+
+    def save_selection(self, settings):
         try:
             save_settings(self.path, settings)
         except OSError:
+            self.restart_required = False
             self.error.setText("설정을 저장할 수 없습니다. 쓰기 권한이나 저장 공간을 확인하세요.")
             self.error.show()
             return
@@ -507,6 +635,7 @@ class LeafCheck(QMainWindow):
         self.last_folder = str(Path.home())
         self.worker = None
         self.close_when_finished = False
+        self.restart_requested = False
         self.setWindowTitle("LeafCheck · 식물 잎 건강 분석")
         self.setWindowIcon(window_icon())
         self.setMinimumSize(780, 620)
@@ -572,6 +701,11 @@ class LeafCheck(QMainWindow):
         layout.addWidget(self.open_button)
         self.sources = wrapping(role="muted")
         layout.addWidget(self.sources)
+        self.current_device = wrapping("실행 장치 · CPU", "muted")
+        layout.addWidget(self.current_device)
+        if self.settings.device == "cuda":
+            self.current_device.setText("실행 장치 · GPU 확인 중")
+            QTimer.singleShot(250, self.refresh_device)
         self.download_progress = QProgressBar()
         self.download_progress.setAccessibleName("PlantVillage 공개 사진 다운로드 진행률")
         layout.addWidget(self.download_progress)
@@ -635,14 +769,28 @@ class LeafCheck(QMainWindow):
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self.settings_path, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted or self.settings == dialog.settings:
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dialog.restart_required:
+            self.restart_requested = True
+            self.close()
+            return
+        if self.settings == dialog.settings:
             return
         self.settings = dialog.settings
+        self.refresh_device()
         self.update_sources()
         self.clear_result()
         if not self.quality_issue:
             self.message.setText("설정이 저장되었습니다. 사진을 선택한 뒤 분석하세요." if self.image is None
                                  else "설정이 저장되었습니다. 새 설정으로 다시 분석할 수 있습니다.")
+
+    def refresh_device(self):
+        if self.settings.device == "cpu":
+            self.current_device.setText("실행 장치 · CPU")
+            return
+        name = active_gpu_name()
+        self.current_device.setText(f"실행 장치 · GPU (CUDA) · {name}" if name else "실행 장치 · GPU를 사용할 수 없습니다.")
 
     def result_panel(self):
         card, layout = panel()
@@ -945,6 +1093,11 @@ class LeafCheck(QMainWindow):
 
 
 def main():
+    if is_installed_app() and load_settings(DATA_DIRECTORY / "analysis-settings.json").device == "cuda":
+        runtime = runtime_path(DATA_DIRECTORY)
+        if runtime_ready(runtime):
+            # Select the wheel before the first PyTorch import in this process.
+            sys.path.insert(0, str(runtime))
     app = QApplication(sys.argv)
     app.setApplicationName("LeafCheck")
     app.setApplicationDisplayName("LeafCheck")
@@ -956,7 +1109,8 @@ def main():
     app.setStyleSheet(STYLE)
     window = LeafCheck()
     window.show()
-    return app.exec()
+    result = app.exec()
+    return RESTART_EXIT_CODE if window.restart_requested else result
 
 
 if __name__ == "__main__":
