@@ -18,12 +18,13 @@ from PySide6.QtWidgets import (
 
 from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE
 from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
-from leafcheck.devices import DEVICE_LABELS, DeviceUnavailableError, cuda_device_name, resolve_device
+from leafcheck.devices import DeviceUnavailableError, cuda_device_name, resolve_device
 from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
-from leafcheck.settings import AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
+from leafcheck.settings import DESKTOP_DEVICE_LABELS, AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 from leafcheck.windows_cuda import (
-    RESTART_EXIT_CODE, compatible_gpu_name, is_installed_app, prepare_runtime, runtime_path, runtime_ready,
+    RESTART_EXIT_CODE, compatible_gpu_name, is_installed_app, runtime_path, runtime_ready,
 )
+from leafcheck.windows_directml import preferred_adapter
 
 DATA_DIRECTORY = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "LeafCheck"
 IMAGE_FILTER = "잎 사진 (*.jpg *.jpeg *.png *.webp)"
@@ -303,30 +304,6 @@ def active_gpu_name():
         return None
 
 
-class GPUPreparation(QThread):
-    progress = Signal(int, str)
-
-    def __init__(self, data_directory, parent):
-        super().__init__(parent)
-        self.data_directory = data_directory
-        self.name = None
-        self.error = None
-
-    def run(self):
-        try:
-            python = Path(sys.executable).with_name("python.exe")
-            self.name = prepare_runtime(self.data_directory, python, self.progress.emit,
-                                        self.isInterruptionRequested)
-        except InterruptedError:
-            pass
-        except (OSError, ValueError, RuntimeError) as error:
-            traceback.print_exc()
-            self.error = str(error)
-        except Exception:
-            traceback.print_exc()
-            self.error = "GPU 실행 환경을 준비할 수 없습니다. 앱 실행 기록을 확인해 주세요."
-
-
 class FeedbackDialog(QDialog):
     def __init__(self, labels, initial, parent):
         super().__init__(parent)
@@ -395,9 +372,6 @@ class SettingsDialog(QDialog):
     def __init__(self, settings, path, parent):
         super().__init__(parent)
         self.path = path
-        self.preparation = None
-        self.preparation_cancelled = False
-        self.pending_settings = None
         self.restart_required = False
         self.setObjectName("preferences")
         self.setWindowTitle("분석 설정")
@@ -427,9 +401,6 @@ class SettingsDialog(QDialog):
         self.error = wrapping(role="error")
         self.error.hide()
         layout.addWidget(self.error)
-        self.gpu_progress = QProgressBar()
-        self.gpu_progress.hide()
-        layout.addWidget(self.gpu_progress)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.reset_button = QPushButton("기본값 복원")
@@ -467,15 +438,18 @@ class SettingsDialog(QDialog):
         self.device = QComboBox()
         self.device.setAccessibleName("실행 장치")
         self.active_gpu = active_gpu_name()
-        self.detected_gpu = self.active_gpu or compatible_gpu_name()
-        self.gpu_available = self.detected_gpu is not None
-        for value, name in DEVICE_LABELS.items():
+        self.cuda_gpu = self.active_gpu
+        if not self.cuda_gpu and runtime_ready(runtime_path(self.path.parent)):
+            self.cuda_gpu = compatible_gpu_name()
+        self.directml_adapter = preferred_adapter()
+        for value, name in DESKTOP_DEVICE_LABELS.items():
             self.device.addItem(name, value)
-        if not self.gpu_available:
-            self.device.model().item(self.device.findData("cuda")).setEnabled(False)
-            self.device.setToolTip("GPU를 사용하려면 호환 NVIDIA GPU와 최신 드라이버가 필요합니다."
-                                   if is_installed_app() else
-                                   "GPU를 사용하려면 CUDA 지원 PyTorch와 NVIDIA 드라이버가 필요합니다.")
+        directml_item = self.device.model().item(self.device.findData("directml"))
+        directml_item.setEnabled(self.directml_adapter is not None)
+        directml_item.setToolTip("DirectX 12 및 DirectML 실행 환경이 필요합니다.")
+        cuda_item = self.device.model().item(self.device.findData("cuda"))
+        cuda_item.setEnabled(self.cuda_gpu is not None)
+        cuda_item.setToolTip("이미 준비된 CUDA 실행 환경에서 사용할 수 있습니다.")
         device_layout.addRow("실행 장치", self.device)
         layout.addLayout(device_layout)
         self.gpu_note = wrapping(role="muted")
@@ -523,94 +497,45 @@ class SettingsDialog(QDialog):
         self.limit.setCurrentIndex(self.limit.findData(settings.example_limit))
         self.preset.setCurrentIndex(self.preset.findData(settings.preset))
         self.epochs.setCurrentIndex(self.epochs.findData(settings.epochs))
-        device = settings.device if self.gpu_available else "cpu"
+        device = settings.device
+        if device == "cuda" and not self.cuda_gpu:
+            device = "directml" if self.directml_adapter else "cpu"
+        elif device == "directml" and not self.directml_adapter:
+            device = "cpu"
         self.device.setCurrentIndex(self.device.findData(device))
         self.update_gpu_note()
         self.validate_sources()
 
     def update_gpu_note(self):
-        if self.device.currentData() != "cuda":
+        device = self.device.currentData()
+        if device == "directml" and self.directml_adapter:
+            message = f"사진 분석 GPU · {self.directml_adapter.name}\n온라인 학습 · CPU"
+        elif device == "cuda" and self.cuda_gpu:
+            message = f"사진 분석 및 학습 GPU · {self.cuda_gpu}"
+            if not self.active_gpu:
+                message += "\n저장하면 기존 CUDA 실행 환경으로 앱을 다시 엽니다."
+        else:
             self.gpu_note.hide()
             return
-        if self.active_gpu:
-            message = f"사용할 GPU · {self.active_gpu}"
-        elif runtime_ready(runtime_path(self.path.parent)):
-            message = f"감지된 GPU · {self.detected_gpu}\n저장하면 GPU를 확인한 뒤 앱을 다시 엽니다."
-        else:
-            message = (f"감지된 GPU · {self.detected_gpu}\n"
-                       "저장하면 GPU 실행 파일 약 3.46 GB를 자동으로 받고 앱을 다시 엽니다.")
         self.gpu_note.setText(message)
         self.gpu_note.show()
 
     def validate_sources(self):
         valid = self.public.isChecked() or self.feedback.isChecked()
-        self.save_button.setEnabled(valid and self.preparation is None)
+        self.save_button.setEnabled(valid)
         self.error.setText("" if valid else "학습 자료를 하나 이상 선택하세요.")
         self.error.setVisible(not valid)
         return valid
 
     def accept(self):
-        if self.preparation is not None or not self.validate_sources():
+        if not self.validate_sources():
             return
         settings = AnalysisSettings(self.public.isChecked(), self.feedback.isChecked(),
                                     self.limit.currentData(), self.preset.currentData(), self.epochs.currentData(),
                                     self.device.currentData())
-        if settings.device == "cuda" and not self.active_gpu:
-            self.pending_settings = settings
-            self.preparation_cancelled = False
-            self.preparation = GPUPreparation(self.path.parent, self)
-            self.preparation.progress.connect(self.show_gpu_progress)
-            self.preparation.finished.connect(self.finish_gpu_preparation)
-            self.save_button.setEnabled(False)
-            self.settings_pages.setEnabled(False)
-            self.reset_button.setEnabled(False)
-            self.show_gpu_progress(-1, "GPU 실행 환경 준비 중")
-            self.preparation.start()
-            return
-        if settings.device == "cpu" and not self.active_gpu and str(runtime_path(self.path.parent)) in sys.path:
-            self.restart_required = True
-        self.save_selection(settings)
-
-    def show_gpu_progress(self, percent, message):
-        if self.preparation_cancelled:
-            return
-        self.gpu_progress.setRange(0, 0 if percent < 0 else 100)
-        self.gpu_progress.setFormat(message if percent < 0 else f"{message} · %p%")
-        if percent >= 0:
-            self.gpu_progress.setValue(percent)
-        self.gpu_progress.show()
-        self.gpu_note.setText(message)
-        self.gpu_note.show()
-
-    def reject(self):
-        if self.preparation is not None:
-            self.preparation_cancelled = True
-            self.preparation.requestInterruption()
-            self.gpu_progress.setRange(0, 0)
-            self.gpu_note.setText("GPU 환경 준비를 취소하는 중…")
-            return
-        super().reject()
-
-    def finish_gpu_preparation(self):
-        worker = self.preparation
-        self.preparation = None
-        worker.deleteLater()
-        self.gpu_progress.hide()
-        self.settings_pages.setEnabled(True)
-        self.reset_button.setEnabled(True)
-        if self.preparation_cancelled:
-            super().reject()
-            return
-        self.validate_sources()
-        self.update_gpu_note()
-        if not worker.name:
-            self.error.setText(worker.error or "GPU 실행 환경을 준비할 수 없습니다.")
-            self.error.show()
-            return
-        self.restart_required = True
-        self.save_selection(self.pending_settings)
-
-    def save_selection(self, settings):
+        self.restart_required = not self.active_gpu and (
+            settings.device == "cuda" or str(runtime_path(self.path.parent)) in sys.path
+        )
         try:
             save_settings(self.path, settings)
         except OSError:
@@ -703,7 +628,7 @@ class LeafCheck(QMainWindow):
         layout.addWidget(self.sources)
         self.current_device = wrapping("실행 장치 · CPU", "muted")
         layout.addWidget(self.current_device)
-        if self.settings.device == "cuda":
+        if self.settings.device != "cpu":
             self.current_device.setText("실행 장치 · GPU 확인 중")
             QTimer.singleShot(250, self.refresh_device)
         self.download_progress = QProgressBar()
@@ -788,6 +713,11 @@ class LeafCheck(QMainWindow):
     def refresh_device(self):
         if self.settings.device == "cpu":
             self.current_device.setText("실행 장치 · CPU")
+            return
+        if self.settings.device == "directml":
+            adapter = preferred_adapter()
+            self.current_device.setText(f"사진 분석 · GPU (DirectML) · {adapter.name}\n온라인 학습 · CPU"
+                                        if adapter else "사진 분석 · DirectML GPU를 사용할 수 없습니다.")
             return
         name = active_gpu_name()
         self.current_device.setText(f"실행 장치 · GPU (CUDA) · {name}" if name else "실행 장치 · GPU를 사용할 수 없습니다.")

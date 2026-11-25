@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from leafcheck.decision import should_abstain
+from leafcheck.devices import DeviceUnavailableError
 from leafcheck.images import read_image
 
 MANIFEST = Path(__file__).with_name("reference_examples.tsv")
@@ -195,6 +196,7 @@ def try_evaluation_photo(entry):
 class Library:
     def __init__(self, path):
         self.path = Path(path)
+        self.directml_session = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(connect(self.path)) as db:
             db.executescript("""
@@ -344,6 +346,13 @@ class Library:
             confirmed = db.execute("SELECT label FROM feedback WHERE key=?", (photo.key,)).fetchone()
         if confirmed:
             return Comparison(photo, None, [], confirmed[0], "저장된 정답을 불러왔습니다.")
+        adapter = None
+        if settings.device == "directml":
+            from leafcheck.windows_directml import DIRECTML_UNAVAILABLE, preferred_adapter
+
+            adapter = preferred_adapter()
+            if adapter is None:
+                raise DeviceUnavailableError(DIRECTML_UNAVAILABLE)
         if settings.use_public:
             _, complete = self.fetch_examples(fetching, cancelled, saving=saving)
             if not complete:
@@ -354,7 +363,16 @@ class Library:
 
         from leafcheck.desktop_model import prediction_with_box
 
-        predictions, box = prediction_with_box(model, labels, image)
+        if adapter is None:
+            predictions, box = prediction_with_box(model, labels, image)
+        else:
+            from leafcheck.windows_directml import DirectMLPredictor
+
+            checkpoint = self.checkpoint.stat()
+            key = (checkpoint.st_mtime_ns, checkpoint.st_size, adapter.index)
+            if self.directml_session is None or self.directml_session[0] != key:
+                self.directml_session = (key, DirectMLPredictor(model, adapter))
+            predictions, box = self.directml_session[1].predict(model, labels, image)
         if should_abstain(predictions[0][1]):
             return Comparison(photo, None, [], None, notice, abstained=True)
         matches = reference_matches(photo, examples, predictions)

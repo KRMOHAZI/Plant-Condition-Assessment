@@ -20,6 +20,7 @@ SIZE = 64
 BATCH_SIZE = 32
 MODEL_VERSION = 1
 FILTER_WIDTHS = (16, 32, 48)
+BEFORE_LAST_POOL = len(FILTER_WIDTHS) * 4 - 1
 CHECKPOINT_ERRORS = (OSError, RuntimeError, KeyError, ValueError, TypeError, EOFError, UnpicklingError)
 
 
@@ -104,7 +105,7 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
     if len(labels) < 2 or cancelled():
         return None, labels
 
-    device = resolve_device(settings.device)
+    device = resolve_device("cpu" if settings.device == "directml" else settings.device)
     # Keep weights reusable across devices for the same data and training settings.
     fingerprint = sha256(f"{MODEL_VERSION}:{settings.epochs}:{settings.weight_decay}".encode())
     for _, label, _, thumbnail in examples:
@@ -215,16 +216,27 @@ def prediction_with_box(model, labels, image):
     """Return predictions and the strongest connected Grad-CAM region in image coordinates."""
     device = next(model.parameters()).device
     with torch.enable_grad():
-        before_pool = len(FILTER_WIDTHS) * 4 - 1
         batch = model_input(image).unsqueeze(0).to(device).requires_grad_()
-        maps = model[:before_pool](batch)
-        logits = model[before_pool:](maps)[0]
-        scores = logits.detach().softmax(dim=0).cpu()
-        indices = scores.argsort(descending=True)[:3].tolist()
-        gradients = torch.autograd.grad(logits[indices[0]], maps)[0]
-        saliency = (gradients.mean(dim=(2, 3), keepdim=True) * maps.detach()).sum(dim=1)[0].relu()
+        maps = model[:BEFORE_LAST_POOL](batch)
+        logits = model[BEFORE_LAST_POOL:](maps)[0]
+        return scores_and_box(labels, logits, logits, maps, image.size)
+
+
+def predictions_and_box(model, labels, logits, maps, image_size):
+    """Keep ONNX GPU predictions and compute the Grad-CAM head on CPU."""
+    with torch.enable_grad():
+        maps.requires_grad_()
+        head_logits = model[BEFORE_LAST_POOL:](maps)[0]
+        return scores_and_box(labels, logits[0], head_logits, maps, image_size)
+
+
+def scores_and_box(labels, logits, head_logits, maps, image_size):
+    scores = logits.detach().softmax(dim=0).cpu()
+    indices = scores.argsort(descending=True)[:3].tolist()
+    gradients = torch.autograd.grad(head_logits[indices[0]], maps)[0]
+    saliency = (gradients.mean(dim=(2, 3), keepdim=True) * maps.detach()).sum(dim=1)[0].relu()
     predictions = [(labels[index], float(scores[index])) for index in indices]
-    return predictions, response_box(saliency.cpu().numpy(), image.size)
+    return predictions, response_box(saliency.cpu().numpy(), image_size)
 
 
 def response_box(saliency, image_size):

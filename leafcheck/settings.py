@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 
 from leafcheck.devices import DEVICE_LABELS
 
+DESKTOP_DEVICE_LABELS = {"cpu": DEVICE_LABELS["cpu"], "directml": "GPU (DirectML)", "cuda": DEVICE_LABELS["cuda"]}
 EXAMPLE_LIMITS = (256, 512, 1024, 2304, 3072)
 DEFAULT_EXAMPLE_LIMIT = 2304
 EPOCHS = (12, 24, 36)
@@ -51,7 +52,7 @@ def load_settings(path):
         example_limit=count if type(count) is int and count in EXAMPLE_LIMITS else defaults.example_limit,
         preset=preset if isinstance(preset, str) and preset in WEIGHT_DECAY else defaults.preset,
         epochs=epochs if type(epochs) is int and epochs in EPOCHS else defaults.epochs,
-        device=device if isinstance(device, str) and device in DEVICE_LABELS else defaults.device,
+        device=device if isinstance(device, str) and device in DESKTOP_DEVICE_LABELS else defaults.device,
     )
 
 

@@ -9,3 +9,5 @@ networkx
 jinja2
 fsspec
 setuptools
+onnx==1.20.1
+onnxruntime-directml==1.24.4

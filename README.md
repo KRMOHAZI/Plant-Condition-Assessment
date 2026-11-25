@@ -4,17 +4,19 @@ LeafCheck는 잎 사진으로 **식물 종류와 잎의 상태**를 예측하는
 
 | 사용 목적 | 시작하기 |
 | --- | --- |
-| Windows에서 잎 사진 분석 및 온라인 학습 | [Windows 설치 프로그램 1.8.2](#windows-설치-프로그램) |
+| Windows에서 잎 사진 분석 및 온라인 학습 | [Windows 설치 프로그램 1.8.3](#windows-설치-프로그램) |
 | 웹에서 토마토 예시 사진 분석 및 CNN·MobileNetV2 비교 | [개발 환경 설치](#개발-환경-설치) → [빠른 토마토 데모](#빠른-토마토-데모) |
 | 실제 사진으로 성능 확인 | [PlantDoc 평가](#현장-사진-평가용-파일럿) 또는 [직접 촬영한 사진 평가](#직접-촬영한-사진으로-별도-평가하기) |
 
-**1.8.2**에서는 Windows 앱에서 GPU를 선택하면 필요한 실행 환경을 자동으로 준비하고 GPU 이름을 표시합니다. 정확도 그래프는 보류 전 정확도, 판별률, 판별 정확도를 같은 0~100% 눈금에서 보여 줍니다. Windows 앱은 온라인 학습 전후 모델을, 웹 앱은 CNN과 MobileNetV2를 비교합니다.
+**1.8.3** Windows 앱은 DirectML을 설치판에 포함합니다. GPU로 사진을 분석할 때 별도 실행 파일을 다운로드하거나 앱을 다시 시작할 필요가 없습니다. 앱은 분석에 사용하는 GPU 이름과 온라인 학습 장치를 각각 표시합니다. 정확도 그래프는 보류 전 정확도, 판별률, 판별 정확도를 같은 0~100% 눈금에서 보여 줍니다.
 
 ## 설치와 실행
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.8.2.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/raw/refs/heads/windows-download/LeafCheck-Setup-1.8.2.exe)
+[LeafCheck-Setup-1.8.3.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/blob/windows-download/LeafCheck-Setup-1.8.3.exe)
+
+GitHub 파일 페이지에서 **Download raw file**을 눌러 설치 파일을 받으세요.
 
 Windows 10/11 x64에서는 내려받은 `LeafCheck-Setup-<버전>.exe`를 더블클릭하고 설치 대상과 위치를 선택하세요. 기본값은 **현재 Windows 사용자만**이며, 관리자 승인 없이 `%LOCALAPPDATA%\Programs\LeafCheck`에 설치됩니다. **이 컴퓨터의 모든 사용자**를 선택하면 Windows 관리자 승인이 필요하며 기본 위치는 `%ProgramFiles%\LeafCheck`입니다.
 
@@ -44,7 +46,9 @@ Windows 앱은 첫 분석에서 PlantVillage 공개 사진 912장(14개 작물, 
 
 #### Windows 개발 환경과 실행 장치
 
-**설정 → 분류기 → 실행 장치**는 CNN 학습과 사진 분석에 함께 적용됩니다. Windows 1.8.2 설치판에서는 호환 NVIDIA GPU와 CUDA 12.8을 지원하는 드라이버가 있으면 **GPU (CUDA)**를 선택할 수 있습니다. 처음 저장하면 GPU 실행 파일 약 3.46 GB를 자동으로 내려받아 SHA-256과 GPU 학습 동작을 확인한 뒤 앱을 다시 엽니다. 준비에는 인터넷 연결과 9 GiB 이상의 여유 공간이 필요합니다. GPU를 선택하면 설정과 사진 화면의 **실행 장치**에 CUDA가 사용하는 GPU 이름이 표시됩니다.
+Windows 설치판 1.8.3에서는 **설정 → 분류기 → 실행 장치 → GPU (DirectML)**를 선택해 사진 분석에 GPU를 사용할 수 있습니다. DirectX 12를 지원하는 그래픽 장치와 드라이버가 필요합니다. 설정과 사진 화면에서 분석에 사용하는 GPU 이름과 **온라인 학습 · CPU**를 함께 표시합니다.
+
+**GPU (CUDA)**는 이미 준비된 CUDA 환경을 재사용해 학습과 분석에 GPU를 사용합니다. 새 설치에서 별도 GPU 환경 준비 없이 사진 분석을 하려면 **GPU (DirectML)**를 선택하세요.
 
 Windows에서 소스를 직접 실행하는 개발 환경은 CUDA용 PyTorch와 PySide6-Essentials 6.8.3을 사용합니다. PowerShell에서 저장소 루트로 이동해 실행하세요.
 
@@ -74,9 +78,9 @@ python -m pip install Pillow
 python packaging/windows/build.py
 ```
 
-출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올린 뒤 이 README의 다운로드 이름과 링크를 갱신합니다.
+출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올립니다. GitHub 파일 한도를 넘는 설치 파일은 Git LFS로 저장합니다. 배포 후 이 README의 다운로드 이름과 링크를 갱신합니다.
 
-1.8.2 설치 파일의 SHA-256은 `4cb448a2af908d37b7e38d21b4e82bbff93aec3be700e56d192d24130e23c433`입니다.
+1.8.3 설치 파일의 SHA-256은 `3fa3221e50ce999f099e580c7e70a829d0c1b75b4cc8d6ceda2ea722eb239ad3`입니다.
 
 ### Windows 앱에서 ChatGPT 계정 연결
 
