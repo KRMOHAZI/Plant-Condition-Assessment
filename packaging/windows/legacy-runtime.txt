@@ -6,6 +6,7 @@ artifacts/mobilenet_v2/confusion_matrix.png
 artifacts/mobilenet_v2/learning_curves.png
 artifacts/mobilenet_v2/metrics.json
 artifacts/mobilenet_v2/model.onnx
+leafcheck/windows_cuda.py
 runtime/Lib/site-packages/coloredlogs-15.0.1.dist-info/INSTALLER
 runtime/Lib/site-packages/coloredlogs-15.0.1.dist-info/LICENSE.txt
 runtime/Lib/site-packages/coloredlogs-15.0.1.dist-info/METADATA

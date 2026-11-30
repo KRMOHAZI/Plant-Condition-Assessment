@@ -18,12 +18,9 @@ from PySide6.QtWidgets import (
 
 from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE
 from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
-from leafcheck.devices import DeviceUnavailableError, cuda_device_name, resolve_device
-from leafcheck.diseases import TOMATO_DISEASES, condition_name, display_name, label_parts, plant_name
+from leafcheck.devices import DeviceUnavailableError
+from leafcheck.diseases import DESKTOP_PLANTS, TOMATO_DISEASES, condition_name, desktop_label, display_name, label_parts, plant_name
 from leafcheck.settings import DESKTOP_DEVICE_LABELS, AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
-from leafcheck.windows_cuda import (
-    RESTART_EXIT_CODE, compatible_gpu_name, is_installed_app, runtime_path, runtime_ready,
-)
 from leafcheck.windows_directml import preferred_adapter
 
 DATA_DIRECTORY = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "LeafCheck"
@@ -278,8 +275,6 @@ class Analysis(QThread):
 
     def run(self):
         try:
-            if not self.restore and self.settings.device == "cuda":
-                resolve_device("cuda")
             arguments = self.settings, self.fetching.emit, self.training.emit, self.isInterruptionRequested
             if self.restore:
                 result = self.library.restore_model(self.settings)
@@ -296,37 +291,27 @@ class Analysis(QThread):
             self.completed.emit(result)
 
 
-def active_gpu_name():
-    try:
-        return cuda_device_name()
-    except (ImportError, OSError, RuntimeError):
-        traceback.print_exc()
-        return None
-
-
 class FeedbackDialog(QDialog):
     def __init__(self, labels, initial, parent):
         super().__init__(parent)
-        self.labels = labels
+        self.labels = sorted({label for item in labels if (label := desktop_label(item))})
         self.setWindowTitle("정답 확인·정정")
         self.setMinimumWidth(405)
         layout = QVBoxLayout(self)
-        layout.addWidget(wrapping("식물과 잎 상태를 확인한 뒤 저장하세요. "
-                                 "목록에 없는 이름은 직접 입력할 수 있습니다.", "muted"))
+        layout.addWidget(wrapping("식물을 선택한 뒤 잎 상태를 저장하세요. "
+                                 "목록에 없는 잎 상태는 직접 입력할 수 있습니다.", "muted"))
         form = QFormLayout()
         layout.addLayout(form)
         self.plant = QComboBox()
         self.condition = QComboBox()
-        for combo in (self.plant, self.condition):
-            combo.setEditable(True)
-            combo.lineEdit().setMaxLength(80)
-        plants = {label_parts(item)[0] for item in labels} - {None}
-        for item in sorted(plants, key=plant_name):
+        self.condition.setEditable(True)
+        self.condition.lineEdit().setMaxLength(80)
+        for item in DESKTOP_PLANTS:
             self.plant.addItem(plant_name(item), item)
         form.addRow("식물", self.plant)
         form.addRow("잎 상태", self.condition)
-        self.plant.currentTextChanged.connect(self.update_conditions)
-        suggested, condition = label_parts(initial or "")
+        self.plant.currentIndexChanged.connect(self.update_conditions)
+        suggested, condition = label_parts(desktop_label(initial) or "")
         self.plant.setCurrentIndex(self.plant.findData(suggested))
         self.update_conditions()
         index = self.condition.findData(condition)
@@ -350,7 +335,7 @@ class FeedbackDialog(QDialog):
         return "_".join(entered.replace("_", " ").split())
 
     def update_conditions(self):
-        plant = self.value(self.plant)
+        plant = self.plant.currentData()
         self.condition.clear()
         self.condition.addItem("정상", "healthy")
         for item in self.labels:
@@ -360,7 +345,7 @@ class FeedbackDialog(QDialog):
         self.condition.setEditText("")
 
     def accept(self):
-        plant, condition = self.value(self.plant), self.value(self.condition)
+        plant, condition = self.plant.currentData(), self.value(self.condition)
         if not plant or not condition:
             QMessageBox.information(self, "LeafCheck", "식물 이름과 잎 상태를 모두 입력하세요.")
             return
@@ -372,7 +357,6 @@ class SettingsDialog(QDialog):
     def __init__(self, settings, path, parent):
         super().__init__(parent)
         self.path = path
-        self.restart_required = False
         self.setObjectName("preferences")
         self.setWindowTitle("분석 설정")
         self.setMinimumSize(580, 500)
@@ -437,19 +421,12 @@ class SettingsDialog(QDialog):
         device_layout = QFormLayout()
         self.device = QComboBox()
         self.device.setAccessibleName("실행 장치")
-        self.active_gpu = active_gpu_name()
-        self.cuda_gpu = self.active_gpu
-        if not self.cuda_gpu and runtime_ready(runtime_path(self.path.parent)):
-            self.cuda_gpu = compatible_gpu_name()
         self.directml_adapter = preferred_adapter()
         for value, name in DESKTOP_DEVICE_LABELS.items():
             self.device.addItem(name, value)
         directml_item = self.device.model().item(self.device.findData("directml"))
         directml_item.setEnabled(self.directml_adapter is not None)
         directml_item.setToolTip("DirectX 12 및 DirectML 실행 환경이 필요합니다.")
-        cuda_item = self.device.model().item(self.device.findData("cuda"))
-        cuda_item.setEnabled(self.cuda_gpu is not None)
-        cuda_item.setToolTip("이미 준비된 CUDA 실행 환경에서 사용할 수 있습니다.")
         device_layout.addRow("실행 장치", self.device)
         layout.addLayout(device_layout)
         self.gpu_note = wrapping(role="muted")
@@ -498,9 +475,7 @@ class SettingsDialog(QDialog):
         self.preset.setCurrentIndex(self.preset.findData(settings.preset))
         self.epochs.setCurrentIndex(self.epochs.findData(settings.epochs))
         device = settings.device
-        if device == "cuda" and not self.cuda_gpu:
-            device = "directml" if self.directml_adapter else "cpu"
-        elif device == "directml" and not self.directml_adapter:
+        if device not in DESKTOP_DEVICE_LABELS or (device == "directml" and not self.directml_adapter):
             device = "cpu"
         self.device.setCurrentIndex(self.device.findData(device))
         self.update_gpu_note()
@@ -508,16 +483,10 @@ class SettingsDialog(QDialog):
 
     def update_gpu_note(self):
         device = self.device.currentData()
-        if device == "directml" and self.directml_adapter:
-            message = f"사진 분석 GPU · {self.directml_adapter.name}\n온라인 학습 · CPU"
-        elif device == "cuda" and self.cuda_gpu:
-            message = f"사진 분석 및 학습 GPU · {self.cuda_gpu}"
-            if not self.active_gpu:
-                message += "\n저장하면 기존 CUDA 실행 환경으로 앱을 다시 엽니다."
-        else:
+        if device != "directml" or not self.directml_adapter:
             self.gpu_note.hide()
             return
-        self.gpu_note.setText(message)
+        self.gpu_note.setText(f"사진 분석 GPU · {self.directml_adapter.name}\n온라인 학습 · CPU")
         self.gpu_note.show()
 
     def validate_sources(self):
@@ -533,13 +502,9 @@ class SettingsDialog(QDialog):
         settings = AnalysisSettings(self.public.isChecked(), self.feedback.isChecked(),
                                     self.limit.currentData(), self.preset.currentData(), self.epochs.currentData(),
                                     self.device.currentData())
-        self.restart_required = not self.active_gpu and (
-            settings.device == "cuda" or str(runtime_path(self.path.parent)) in sys.path
-        )
         try:
             save_settings(self.path, settings)
         except OSError:
-            self.restart_required = False
             self.error.setText("설정을 저장할 수 없습니다. 쓰기 권한이나 저장 공간을 확인하세요.")
             self.error.show()
             return
@@ -560,7 +525,6 @@ class LeafCheck(QMainWindow):
         self.last_folder = str(Path.home())
         self.worker = None
         self.close_when_finished = False
-        self.restart_requested = False
         self.setWindowTitle("LeafCheck · 식물 잎 건강 분석")
         self.setWindowIcon(window_icon())
         self.setMinimumSize(780, 620)
@@ -628,9 +592,7 @@ class LeafCheck(QMainWindow):
         layout.addWidget(self.sources)
         self.current_device = wrapping("실행 장치 · CPU", "muted")
         layout.addWidget(self.current_device)
-        if self.settings.device != "cpu":
-            self.current_device.setText("실행 장치 · GPU 확인 중")
-            QTimer.singleShot(250, self.refresh_device)
+        self.refresh_device()
         self.download_progress = QProgressBar()
         self.download_progress.setAccessibleName("PlantVillage 공개 사진 다운로드 진행률")
         layout.addWidget(self.download_progress)
@@ -696,10 +658,6 @@ class LeafCheck(QMainWindow):
         dialog = SettingsDialog(self.settings, self.settings_path, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        if dialog.restart_required:
-            self.restart_requested = True
-            self.close()
-            return
         if self.settings == dialog.settings:
             return
         self.settings = dialog.settings
@@ -711,16 +669,8 @@ class LeafCheck(QMainWindow):
                                  else "설정이 저장되었습니다. 새 설정으로 다시 분석할 수 있습니다.")
 
     def refresh_device(self):
-        if self.settings.device == "cpu":
-            self.current_device.setText("실행 장치 · CPU")
-            return
-        if self.settings.device == "directml":
-            adapter = preferred_adapter()
-            self.current_device.setText(f"사진 분석 · GPU (DirectML) · {adapter.name}\n온라인 학습 · CPU"
-                                        if adapter else "사진 분석 · DirectML GPU를 사용할 수 없습니다.")
-            return
-        name = active_gpu_name()
-        self.current_device.setText(f"실행 장치 · GPU (CUDA) · {name}" if name else "실행 장치 · GPU를 사용할 수 없습니다.")
+        device = DESKTOP_DEVICE_LABELS[self.settings.device]
+        self.current_device.setText(f"사진 분석 · {device}\n온라인 학습 · CPU")
 
     def result_panel(self):
         card, layout = panel()
@@ -1023,11 +973,6 @@ class LeafCheck(QMainWindow):
 
 
 def main():
-    if is_installed_app() and load_settings(DATA_DIRECTORY / "analysis-settings.json").device == "cuda":
-        runtime = runtime_path(DATA_DIRECTORY)
-        if runtime_ready(runtime):
-            # Select the wheel before the first PyTorch import in this process.
-            sys.path.insert(0, str(runtime))
     app = QApplication(sys.argv)
     app.setApplicationName("LeafCheck")
     app.setApplicationDisplayName("LeafCheck")
@@ -1039,8 +984,7 @@ def main():
     app.setStyleSheet(STYLE)
     window = LeafCheck()
     window.show()
-    result = app.exec()
-    return RESTART_EXIT_CODE if window.restart_requested else result
+    return app.exec()
 
 
 if __name__ == "__main__":

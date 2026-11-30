@@ -5,9 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from leafcheck.devices import DEVICE_LABELS
-
-DESKTOP_DEVICE_LABELS = {"cpu": DEVICE_LABELS["cpu"], "directml": "GPU (DirectML)", "cuda": DEVICE_LABELS["cuda"]}
+DESKTOP_DEVICE_LABELS = {"cpu": "CPU", "directml": "GPU (DirectML)"}
 EXAMPLE_LIMITS = (256, 512, 1024, 2304, 3072)
 DEFAULT_EXAMPLE_LIMIT = 2304
 EPOCHS = (12, 24, 36)

@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from leafcheck.decision import should_abstain
-from leafcheck.devices import resolve_device
+from leafcheck.diseases import desktop_label
 from leafcheck.images import photo_quality_issue, read_image
 
 SIZE = 64
@@ -93,7 +93,9 @@ def restore_previous(path, settings):
     if not isinstance(previous, dict) or previous.get("sources") != [settings.use_public, settings.use_feedback]:
         return False
     try:
-        checkpoint_model(previous)
+        _, labels = checkpoint_model(previous)
+        if any(desktop_label(label) != label for label in labels):
+            return False
     except CHECKPOINT_ERRORS:
         return False
     save_checkpoint(path, {**previous, "restored_for": checkpoint_settings(settings)})
@@ -105,7 +107,7 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
     if len(labels) < 2 or cancelled():
         return None, labels
 
-    device = resolve_device("cpu" if settings.device == "directml" else settings.device)
+    device = torch.device("cpu")
     # Keep weights reusable across devices for the same data and training settings.
     fingerprint = sha256(f"{MODEL_VERSION}:{settings.epochs}:{settings.weight_decay}".encode())
     for _, label, _, thumbnail in examples:
@@ -114,13 +116,10 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
     cache_key = fingerprint.hexdigest()
     sources = [settings.use_public, settings.use_feedback]
     torch.set_num_threads(min(torch.get_num_threads(), 4))
-    cuda_devices = [torch.cuda.current_device()] if device.type == "cuda" else []
     saved = read_checkpoint(path)
     baseline = None
-    with torch.random.fork_rng(devices=cuda_devices):
+    with torch.random.fork_rng(devices=[]):
         torch.default_generator.manual_seed(42)
-        if cuda_devices:
-            torch.cuda.manual_seed(42)
         model = build_model(len(labels))
         resumed = False
         rounds = 0
@@ -141,8 +140,6 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
                     rounds = saved.get("rounds", 1)
                     rounds = rounds if type(rounds) is int and rounds > 0 else 1
                     torch.default_generator.manual_seed(42 + rounds)
-                    if cuda_devices:
-                        torch.cuda.manual_seed(42 + rounds)
             except CHECKPOINT_ERRORS:
                 baseline = None
 

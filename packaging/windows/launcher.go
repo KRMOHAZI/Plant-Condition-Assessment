@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,7 +17,6 @@ const (
 	appTitle     = "LeafCheck · 식물 잎 건강 분석"
 	startupTitle = "LeafCheck 시작 중"
 	startupLimit = 45 * time.Second
-	restartCode  = 75
 )
 
 var (
@@ -186,23 +184,6 @@ func launch() error {
 		}
 	}
 	fmt.Fprintf(output, "LeafCheck start %s\n", time.Now().Format(time.RFC3339))
-	root, err := payloadHome(filepath.Dir(executable))
-	if err != nil {
-		return failure(err)
-	}
-	for {
-		restart, err := runDesktop(root, output)
-		if err != nil {
-			return failure(err)
-		}
-		if !restart {
-			return nil
-		}
-		fmt.Fprintln(output, "Restarting with the selected runtime.")
-	}
-}
-
-func runDesktop(root string, output io.Writer) (bool, error) {
 	splash := showStartup()
 	defer func() {
 		if splash != 0 {
@@ -210,6 +191,10 @@ func runDesktop(root string, output io.Writer) (bool, error) {
 		}
 	}()
 
+	root, err := payloadHome(filepath.Dir(executable))
+	if err != nil {
+		return failure(err)
+	}
 	python := filepath.Join(root, "runtime", "pythonw.exe")
 	plugins := filepath.Join(root, "runtime", "Lib", "site-packages", "PySide6", "plugins")
 	cmd := exec.Command(python, "-I", "-B", "-u", filepath.Join(root, "desktop.py"))
@@ -218,7 +203,6 @@ func runDesktop(root string, output io.Writer) (bool, error) {
 		"QT_PLUGIN_PATH="+plugins,
 		"QT_QPA_PLATFORM_PLUGIN_PATH="+filepath.Join(plugins, "platforms"),
 		"QT_QPA_PLATFORM=windows",
-		"LEAFCHECK_MANAGED_LAUNCH=1",
 		"KMP_AFFINITY=disabled",
 		"OMP_NUM_THREADS=4",
 		"OPENBLAS_NUM_THREADS=2")
@@ -226,7 +210,7 @@ func runDesktop(root string, output io.Writer) (bool, error) {
 	// can override Qt's first attempt to show its main window on Windows.
 	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
-		return false, fmt.Errorf("설치된 실행 환경을 시작할 수 없습니다. 설치 파일을 다시 실행해 주세요.\n%w", err)
+		return failure(fmt.Errorf("설치된 실행 환경을 시작할 수 없습니다. 설치 파일을 다시 실행해 주세요.\n%w", err))
 	}
 	user32.NewProc("AllowSetForegroundWindow").Call(uintptr(cmd.Process.Pid))
 	done := make(chan error, 1)
@@ -238,11 +222,11 @@ func runDesktop(root string, output io.Writer) (bool, error) {
 	for {
 		select {
 		case err := <-done:
-			return false, fmt.Errorf("앱 창을 열기 전에 실행이 종료되었습니다 (%v).", err)
+			return failure(fmt.Errorf("앱 창을 열기 전에 실행이 종료되었습니다 (%v).", err))
 		case <-timer.C:
 			cmd.Process.Kill()
 			<-done
-			return false, fmt.Errorf("45초 안에 앱 창이 열리지 않아 시작을 중단했습니다.")
+			return failure(fmt.Errorf("45초 안에 앱 창이 열리지 않아 시작을 중단했습니다."))
 		case <-tick.C:
 			processWindowMessages()
 			if splash != 0 {
@@ -251,7 +235,7 @@ func runDesktop(root string, output io.Writer) (bool, error) {
 					<-done
 					fmt.Fprintln(output, "Startup cancelled.")
 					splash = 0
-					return false, nil
+					return nil
 				}
 			}
 			if window := desktopWindow(cmd.Process.Pid); window != 0 {
@@ -263,13 +247,9 @@ func runDesktop(root string, output io.Writer) (bool, error) {
 					splash = 0
 				}
 				if err := <-done; err != nil {
-					var exitError *exec.ExitError
-					if errors.As(err, &exitError) && exitError.ExitCode() == restartCode {
-						return true, nil
-					}
-					return false, fmt.Errorf("LeafCheck 실행이 중단되었습니다 (%v).", err)
+					return failure(fmt.Errorf("LeafCheck 실행이 중단되었습니다 (%v).", err))
 				}
-				return false, nil
+				return nil
 			}
 		}
 	}

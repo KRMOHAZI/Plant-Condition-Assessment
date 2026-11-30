@@ -44,8 +44,12 @@ PLANT_NAMES = {
     "Cherry_(including_sour)": "체리",
     "Corn_(maize)": "옥수수",
     "Grape": "포도",
+    "Ginkgo": "은행나무",
+    "Maple": "단풍나무",
     "Orange": "오렌지",
     "Peach": "복숭아",
+    "Persimmon": "감",
+    "Pine": "소나무",
     "Pepper,_bell": "피망",
     "Potato": "감자",
     "Raspberry": "라즈베리",
@@ -53,6 +57,13 @@ PLANT_NAMES = {
     "Squash": "호박",
     "Strawberry": "딸기",
     "Tomato": "토마토",
+}
+
+DESKTOP_PLANTS = ("Tomato", "Strawberry", "Maple", "Ginkgo", "Pine", "Persimmon")
+DESKTOP_PLANT_ALIASES = {
+    **{plant.casefold(): plant for plant in DESKTOP_PLANTS},
+    **{PLANT_NAMES[plant]: plant for plant in DESKTOP_PLANTS},
+    "감나무": "Persimmon",
 }
 
 PLANTVILLAGE_DISEASE_NAMES = {
@@ -87,6 +98,17 @@ def label_parts(label):
     if plant and condition:
         return plant, condition
     return None, label
+
+
+def desktop_label(label):
+    """Return the desktop category ID, including names from older feedback."""
+    if not isinstance(label, str):
+        return None
+    plant, condition = label_parts(label)
+    canonical = DESKTOP_PLANT_ALIASES.get(plant.strip().casefold()) if plant else None
+    if canonical and condition.strip():
+        return f"{canonical}___{condition}"
+    return None
 
 
 def plant_name(plant):

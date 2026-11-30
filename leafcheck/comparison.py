@@ -16,12 +16,13 @@ from PIL import Image
 
 from leafcheck.decision import should_abstain
 from leafcheck.devices import DeviceUnavailableError
+from leafcheck.diseases import desktop_label
 from leafcheck.images import read_image
 
 MANIFEST = Path(__file__).with_name("reference_examples.tsv")
 ONLINE_MANIFEST = Path(__file__).with_name("online_training_examples.tsv")
 EVALUATION_MANIFEST = Path(__file__).with_name("desktop_evaluation.tsv")
-ONLINE_ROUND_SIZE = 152
+ONLINE_ROUND_SIZE = 48
 ONLINE_DOWNLOAD_LIMIT = 304
 REVISION = "7f7ecc7e1eaca78107e3affe7cb5abd9427e139a"
 REPOSITORY = "spMohanty/PlantVillage-Dataset"
@@ -231,23 +232,34 @@ class Library:
 
     def summary(self):
         with closing(connect(self.path)) as db:
-            count, measured, correct = db.execute(
-                "SELECT COUNT(*), COUNT(guess), COALESCE(SUM(guess = label), 0) FROM feedback"
-            ).fetchone()
-            public = db.execute("SELECT COUNT(*) FROM examples").fetchone()[0]
+            public = sum(count for label, count in db.execute("SELECT label, COUNT(*) FROM examples GROUP BY label")
+                         if desktop_label(label))
+            count = measured = correct = 0
+            for label, guess in db.execute("SELECT label, guess FROM feedback"):
+                label = desktop_label(label)
+                if label:
+                    count += 1
+                    guess = desktop_label(guess)
+                    if guess:
+                        measured += 1
+                        correct += label == guess
         return public, count, measured, correct
 
     def labels(self):
         with closing(connect(self.path)) as db:
             labels = {row[0] for row in db.execute("SELECT DISTINCT label FROM feedback")}
-        return sorted(labels | {entry[0] for entry in manifest()})
+        return sorted({label for item in labels if (label := desktop_label(item))}
+                      | {entry[0] for entry in manifest()})
 
     def remember(self, photo, label, guess):
+        label = desktop_label(label)
+        if label is None:
+            raise ValueError("Only the six supported desktop plants can be saved.")
         with closing(connect(self.path)) as db, db:
             db.execute(
                 """INSERT INTO feedback VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(key) DO UPDATE SET label=excluded.label""",
-                (photo.key, label, guess, photo.features, photo.thumbnail),
+                (photo.key, label, desktop_label(guess), photo.features, photo.thumbnail),
             )
         self.fitted_model = None
 
@@ -333,7 +345,8 @@ class Library:
                        for index, entry in enumerate(manifest(ONLINE_MANIFEST))}
             # Prefer recent public batches within each class after confirmed local examples.
             refs.sort(key=lambda row: batches.get(row[0], 0) if row[0] else float("inf"), reverse=True)
-        return refs
+        return [(source, label, features, thumbnail) for source, raw, features, thumbnail in refs
+                if (label := desktop_label(raw))]
 
     def fit_revision(self, settings):
         return (settings, file_stamp(self.path), file_stamp(self.wal), file_stamp(self.checkpoint),
@@ -385,7 +398,11 @@ class Library:
         with closing(connect(self.path)) as db:
             confirmed = db.execute("SELECT label FROM feedback WHERE key=?", (photo.key,)).fetchone()
         if confirmed:
-            return Comparison(photo, None, [], confirmed[0], "저장된 정답을 불러왔습니다.")
+            label = desktop_label(confirmed[0])
+            if label:
+                return Comparison(photo, None, [], label, "저장된 정답을 불러왔습니다.")
+            return Comparison(photo, None, [], None, "이 사진에 저장된 식물은 현재 지원 범위에 없습니다.",
+                              abstained=True)
         adapter = None
         if settings.device == "directml":
             from leafcheck.windows_directml import DIRECTML_UNAVAILABLE, preferred_adapter
