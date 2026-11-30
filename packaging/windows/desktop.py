@@ -19,7 +19,10 @@ from PySide6.QtWidgets import (
 from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE
 from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
 from leafcheck.devices import DeviceUnavailableError
-from leafcheck.diseases import DESKTOP_PLANTS, TOMATO_DISEASES, condition_name, desktop_label, display_name, label_parts, plant_name
+from leafcheck.diseases import (
+    DESKTOP_FEEDBACK_LABELS, DESKTOP_PLANTS, TOMATO_DISEASES, condition_name, desktop_label, display_name,
+    label_parts, plant_name,
+)
 from leafcheck.settings import DESKTOP_DEVICE_LABELS, AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 from leafcheck.windows_directml import preferred_adapter
 
@@ -294,7 +297,7 @@ class Analysis(QThread):
 class FeedbackDialog(QDialog):
     def __init__(self, labels, initial, parent):
         super().__init__(parent)
-        self.labels = sorted({label for item in labels if (label := desktop_label(item))})
+        self.labels = sorted(DESKTOP_FEEDBACK_LABELS | {label for item in labels if (label := desktop_label(item))})
         self.setWindowTitle("정답 확인·정정")
         self.setMinimumWidth(405)
         layout = QVBoxLayout(self)
@@ -349,7 +352,7 @@ class FeedbackDialog(QDialog):
         if not plant or not condition:
             QMessageBox.information(self, "LeafCheck", "식물 이름과 잎 상태를 모두 입력하세요.")
             return
-        self.result_label = f"{plant}___{condition}"
+        self.result_label = desktop_label(f"{plant}___{condition}")
         super().accept()
 
 

@@ -66,6 +66,31 @@ DESKTOP_PLANT_ALIASES = {
     "감나무": "Persimmon",
 }
 
+GINKGO_LEAF_SPOT = "Ginkgo___잎반점병"
+GINKGO_LEAF_SPOT_NAME = "잎반점병(점무늬병)"
+DESKTOP_FEEDBACK_LABELS = frozenset({
+    "Strawberry___잿빛곰팡이병",
+    "Strawberry___흰가루병",
+    "Strawberry___탄저병",
+    "Strawberry___점무늬병",
+    "Strawberry___시들음병",
+    "Maple___타르반점병",
+    "Maple___탄저병",
+    "Maple___흰가루병",
+    GINKGO_LEAF_SPOT,
+    "Pine___잎녹병",
+    "Pine___잎떨림병",
+    "Pine___붉은띠잎마름병",
+    "Persimmon___둥근무늬낙엽병",
+    "Persimmon___모무늬낙엽병",
+    "Persimmon___흰가루병",
+})
+DESKTOP_FEEDBACK_ALIASES = {
+    "Ginkgo___점무늬병": GINKGO_LEAF_SPOT,
+    f"Ginkgo___{GINKGO_LEAF_SPOT_NAME}": GINKGO_LEAF_SPOT,
+    "Ginkgo___잎반점병_(점무늬병)": GINKGO_LEAF_SPOT,
+}
+
 PLANTVILLAGE_DISEASE_NAMES = {
     "Apple___Apple_scab": "검은별무늬병",
     "Apple___Black_rot": "검은썩음병",
@@ -107,7 +132,8 @@ def desktop_label(label):
     plant, condition = label_parts(label)
     canonical = DESKTOP_PLANT_ALIASES.get(plant.strip().casefold()) if plant else None
     if canonical and condition.strip():
-        return f"{canonical}___{condition}"
+        label = f"{canonical}___{condition}"
+        return DESKTOP_FEEDBACK_ALIASES.get(label, label)
     return None
 
 
@@ -116,6 +142,8 @@ def plant_name(plant):
 
 
 def condition_name(label):
+    if label == GINKGO_LEAF_SPOT:
+        return GINKGO_LEAF_SPOT_NAME
     reference = TOMATO_DISEASES.get(label)
     if reference:
         return reference.name

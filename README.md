@@ -4,17 +4,17 @@ LeafCheck는 잎 사진으로 **식물 종류와 잎의 상태**를 예측하는
 
 | 사용 목적 | 시작하기 |
 | --- | --- |
-| Windows에서 잎 사진 분석 및 온라인 학습 | [Windows 설치 프로그램 1.8.4](#windows-설치-프로그램) |
+| Windows에서 잎 사진 분석 및 온라인 학습 | [Windows 설치 프로그램 1.8.9](#windows-설치-프로그램) |
 | 웹에서 토마토 예시 사진 분석 및 CNN·MobileNetV2 비교 | [개발 환경 설치](#개발-환경-설치) → [빠른 토마토 데모](#빠른-토마토-데모) |
 | 실제 사진으로 성능 확인 | [PlantDoc 평가](#현장-사진-평가용-파일럿) 또는 [직접 촬영한 사진 평가](#직접-촬영한-사진으로-별도-평가하기) |
 
-**1.8.4** Windows 앱은 토마토, 딸기, 단풍나무, 은행나무, 소나무, 감을 지원합니다. 분석 장치는 CPU와 DirectML 중에서 선택하며, GPU 모델명은 설정에서 확인할 수 있습니다. DirectML 실행 파일은 설치판에 포함됩니다.
+**1.8.9**에서는 정답 확인·정정 화면에 딸기, 단풍나무, 은행나무, 소나무, 감의 병명 15개를 기본 선택지로 추가했습니다. Windows 앱은 이 다섯 식물과 토마토를 지원합니다.
 
 ## 설치와 실행
 
 ### Windows 설치 프로그램
 
-[LeafCheck-Setup-1.8.4.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/blob/windows-download/LeafCheck-Setup-1.8.4.exe)
+[LeafCheck-Setup-1.8.9.exe 다운로드](https://github.com/KRMOHAZI/Plant-Condition-Assessment/blob/windows-download/LeafCheck-Setup-1.8.9.exe)
 
 GitHub 파일 페이지에서 **Download raw file**을 눌러 설치 파일을 받으세요.
 
@@ -82,7 +82,7 @@ python packaging/windows/build.py
 
 출력은 `dist/LeafCheck-Setup-<버전>.exe`입니다. 새 버전을 배포할 때는 `packaging/windows/build.py`의 `APP_VERSION`을 올리고, 생성된 파일명 그대로 `windows-download` 브랜치에 올립니다. 배포 브랜치에는 최신 설치 파일을 한 개만 유지합니다. GitHub 파일 한도를 넘는 설치 파일은 Git LFS로 저장합니다. 배포 후 이 README의 다운로드 이름과 링크를 갱신합니다.
 
-1.8.4 설치 파일의 SHA-256은 `3d0ac23850e6a91d8e47fddb38856896d79fed55b6f547c21d531af2d7096d29`입니다.
+1.8.9 설치 파일의 SHA-256은 `3b1d2063e2dd729c127e8b4f08fda19f07af2ace37abc14524883a0e69739c51`입니다.
 
 ### Windows 앱에서 ChatGPT 계정 연결
 
