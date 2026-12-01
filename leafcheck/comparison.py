@@ -14,16 +14,15 @@ from urllib.request import urlopen
 import numpy as np
 from PIL import Image
 
-from leafcheck.decision import should_abstain
 from leafcheck.devices import DeviceUnavailableError
-from leafcheck.diseases import desktop_label
+from leafcheck.diseases import DESKTOP_PLANTS, desktop_label, label_parts
 from leafcheck.images import read_image
 
 MANIFEST = Path(__file__).with_name("reference_examples.tsv")
 ONLINE_MANIFEST = Path(__file__).with_name("online_training_examples.tsv")
 EVALUATION_MANIFEST = Path(__file__).with_name("desktop_evaluation.tsv")
 ONLINE_ROUND_SIZE = 48
-ONLINE_DOWNLOAD_LIMIT = 304
+ONLINE_DOWNLOAD_LIMIT = 480
 REVISION = "7f7ecc7e1eaca78107e3affe7cb5abd9427e139a"
 REPOSITORY = "spMohanty/PlantVillage-Dataset"
 SOURCE = f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/raw/color"
@@ -69,6 +68,10 @@ class Comparison:
     notice: str
     box: tuple[float, float, float, float] | None = None
     abstained: bool = False
+    plant: str | None = None
+    plant_score: float | None = None
+    states_available: bool = True
+    trained_plants: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,8 +235,8 @@ class Library:
 
     def summary(self):
         with closing(connect(self.path)) as db:
-            public = sum(count for label, count in db.execute("SELECT label, COUNT(*) FROM examples GROUP BY label")
-                         if desktop_label(label))
+            known = {source for (source,) in db.execute("SELECT source FROM examples")}
+            public = pending_downloads(known)[0].saved
             count = measured = correct = 0
             for label, guess in db.execute("SELECT label, guess FROM feedback"):
                 label = desktop_label(label)
@@ -341,10 +344,12 @@ class Library:
             if settings.use_public:
                 refs.extend(db.execute("SELECT source, label, features, thumbnail FROM examples ORDER BY source"))
         if settings.use_public:
-            batches = {reference_url(entry): index // ONLINE_ROUND_SIZE + 1
-                       for index, entry in enumerate(manifest(ONLINE_MANIFEST))}
+            batches = {reference_url(entry): 0 for entry in manifest()}
+            batches.update((reference_url(entry), index // ONLINE_ROUND_SIZE + 1)
+                           for index, entry in enumerate(manifest(ONLINE_MANIFEST)))
+            refs = [row for row in refs if not row[0] or row[0] in batches]
             # Prefer recent public batches within each class after confirmed local examples.
-            refs.sort(key=lambda row: batches.get(row[0], 0) if row[0] else float("inf"), reverse=True)
+            refs.sort(key=lambda row: batches[row[0]] if row[0] else float("inf"), reverse=True)
         return [(source, label, features, thumbnail) for source, raw, features, thumbnail in refs
                 if (label := desktop_label(raw))]
 
@@ -396,7 +401,7 @@ class Library:
         model, _, examples = self.fit(settings, training, cancelled, force=True, review=review)
         return TrainingResult(downloaded, len(examples), complete, model is not None, compared, evaluation)
 
-    def compare(self, image, settings, fetching, training, cancelled, *, saving=None):
+    def compare(self, image, settings, fetching, training, cancelled, *, saving=None, selected_plant=None):
         photo = describe(image)
         notice = ""
         with closing(connect(self.path)) as db:
@@ -425,15 +430,18 @@ class Library:
         from leafcheck.desktop_model import prediction_with_box
 
         if adapter is None:
-            predictions, box = prediction_with_box(model, labels, image)
+            leaf, box = prediction_with_box(model, labels, image, selected_plant=selected_plant)
         else:
             from leafcheck.windows_directml import DirectMLPredictor
 
             key = (file_stamp(self.checkpoint), adapter.index)
             if self.directml_session is None or self.directml_session[0] != key:
                 self.directml_session = (key, DirectMLPredictor(model, adapter))
-            predictions, box = self.directml_session[1].predict(model, labels, image)
-        if should_abstain(predictions[0][1]):
-            return Comparison(photo, None, [], None, notice, abstained=True)
-        matches = reference_matches(photo, examples, predictions)
-        return Comparison(photo, matches[0].label, matches, None, notice, box)
+            leaf, box = self.directml_session[1].predict(model, labels, image, selected_plant=selected_plant)
+        guess = leaf.guess
+        matches = reference_matches(photo, examples, leaf.states[:3]) if guess else []
+        trained_plants = {label_parts(label)[0] for label in labels}
+        return Comparison(photo, guess, matches, None, notice, box, abstained=guess is None,
+                          plant=leaf.plant if leaf.plant_identified else None, plant_score=leaf.plant_score,
+                          states_available=len(leaf.states) >= 2,
+                          trained_plants=tuple(plant for plant in DESKTOP_PLANTS if plant in trained_plants))

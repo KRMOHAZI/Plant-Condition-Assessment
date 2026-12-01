@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from leafcheck.decision import ABSTAIN_TITLE, RETAKE_MESSAGE
+from leafcheck.decision import RETAKE_MESSAGE
 from leafcheck.desktop_chat import CHAT_STYLE, ChatPanel
 from leafcheck.devices import DeviceUnavailableError
 from leafcheck.diseases import (
@@ -112,6 +112,12 @@ def panel(role="panel"):
 
 
 class TrainingChart(QWidget):
+    PLANT_METRICS = (
+        ("plant_top_correct", "total", "식물 종류 정확도 (보류 전)"),
+        ("plant_judged", "total", "식물 종류 판별률"),
+        ("plant_correct", "plant_judged", "판별된 식물 종류 정확도"),
+    )
+
     def __init__(self):
         super().__init__()
         layout = QGridLayout(self)
@@ -120,7 +126,7 @@ class TrainingChart(QWidget):
         self.heading = label(role="heading")
         layout.addWidget(self.heading, 0, 0, 1, 3)
         self.bars = []
-        for index, metric in enumerate(("보류 전 정확도", "판별률", "판별 정확도")):
+        for index, metric in enumerate(("식물·상태 조합 정확도 (보류 전)", "잎 상태 판별률", "판별된 잎 상태 정확도")):
             row = 1 + index * 3
             layout.addWidget(label(metric), row, 0, 1, 3)
             pair = []
@@ -142,13 +148,15 @@ class TrainingChart(QWidget):
         layout.addWidget(self.previous_header, row, 1)
         layout.addWidget(label("새 모델", "muted"), row, 2)
         self.metric_values = {}
-        for index, (key, name) in enumerate(DETAIL_METRICS, row + 1):
+        metrics = [(key, name) for key, _, name in self.PLANT_METRICS] + list(DETAIL_METRICS)
+        for index, (key, name) in enumerate(metrics, row + 1):
             layout.addWidget(label(name), index, 0)
             previous, current = label(role="muted"), label(role="muted")
             layout.addWidget(previous, index, 1)
             layout.addWidget(current, index, 2)
             self.metric_values[key] = previous, current
-        layout.addWidget(wrapping(METRIC_EXPLANATION, "muted"), row + 1 + len(DETAIL_METRICS), 0, 1, 3)
+        explanation = "정밀도·재현율·F1·RMSE·MAE는 식물·상태 조합의 평가입니다. " + METRIC_EXPLANATION
+        layout.addWidget(wrapping(explanation, "muted"), row + 1 + len(metrics), 0, 1, 3)
 
     def show_metrics(self, before, after):
         title = "학습 전후 비교" if before is not None else "모델 성능"
@@ -175,6 +183,12 @@ class TrainingChart(QWidget):
                 value = counts.get(key)
                 pair[column].setVisible(available)
                 pair[column].setText(f"{value:.4f}" if value is not None else "미측정")
+            for key, denominator, _ in self.PLANT_METRICS:
+                total = counts.get(denominator, 0)
+                value = "미측정"
+                if key in counts:
+                    value = f"{counts[key] / total:.1%}" if total else "판별 0건"
+                self.metric_values[key][column].setText(value)
         self.show()
 
 
@@ -294,12 +308,13 @@ class Analysis(QThread):
     training = Signal(int, int, int)
     evaluating = Signal()
 
-    def __init__(self, library, image, settings, parent, *, restore=False):
+    def __init__(self, library, image, settings, parent, *, restore=False, selected_plant=None):
         super().__init__(parent)
         self.library = library
         self.image = image
         self.settings = settings
         self.restore = restore
+        self.selected_plant = selected_plant
 
     def run(self):
         try:
@@ -309,7 +324,8 @@ class Analysis(QThread):
             elif self.image is None:
                 result = self.library.train_online(*arguments, evaluating=self.evaluating.emit, saving=self.saving.emit)
             else:
-                result = self.library.compare(self.image, *arguments, saving=self.saving.emit)
+                result = self.library.compare(self.image, *arguments, saving=self.saving.emit,
+                                              selected_plant=self.selected_plant)
         except DeviceUnavailableError as error:
             self.failed.emit(str(error))
         except Exception:
@@ -320,7 +336,7 @@ class Analysis(QThread):
 
 
 class FeedbackDialog(QDialog):
-    def __init__(self, labels, initial, parent):
+    def __init__(self, labels, initial, parent, *, initial_plant=None):
         super().__init__(parent)
         self.labels = sorted(DESKTOP_FEEDBACK_LABELS | {label for item in labels if (label := desktop_label(item))})
         self.setWindowTitle("정답 확인·정정")
@@ -340,7 +356,7 @@ class FeedbackDialog(QDialog):
         form.addRow("잎 상태", self.condition)
         self.plant.currentIndexChanged.connect(self.update_conditions)
         suggested, condition = label_parts(desktop_label(initial) or "")
-        self.plant.setCurrentIndex(self.plant.findData(suggested))
+        self.plant.setCurrentIndex(self.plant.findData(suggested or initial_plant))
         self.update_conditions()
         index = self.condition.findData(condition)
         if index >= 0:
@@ -581,6 +597,7 @@ class LeafCheck(QMainWindow):
         content.setSpacing(12)
         layout.addLayout(content, 1)
         self.photo_card, self.result_card = self.photo_panel(), self.result_panel()
+        self.plant_choice.currentIndexChanged.connect(self.clear_result)
         content.addWidget(self.photo_card, 1)
         content.addWidget(self.result_card, 1)
         self.chat = ChatPanel(self.database.with_name("Codex"), self)
@@ -635,6 +652,15 @@ class LeafCheck(QMainWindow):
         self.restore_model.setEnabled(self.database.with_name("image-cnn-v1.pt").is_file())
         layout.addWidget(self.restore_model)
         self.update_sources()
+        plant_layout = QFormLayout()
+        self.plant_choice = QComboBox()
+        self.plant_choice.setAccessibleName("식물 종류")
+        self.plant_choice.setToolTip("자동은 학습한 식물 중에서 찾습니다. 종류를 알고 있다면 직접 선택할 수 있습니다.")
+        self.plant_choice.addItem("자동 판별", None)
+        for plant in DESKTOP_PLANTS:
+            self.plant_choice.addItem(plant_name(plant), plant)
+        plant_layout.addRow("식물 종류", self.plant_choice)
+        layout.addLayout(plant_layout)
         self.analyze = QPushButton("잎 사진 분석하기")
         self.analyze.setObjectName("primary")
         self.analyze.setEnabled(False)
@@ -720,6 +746,10 @@ class LeafCheck(QMainWindow):
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 0, 4, 0)
         body.setSpacing(8)
+        self.plant_result = wrapping(role="heading")
+        body.addWidget(self.plant_result)
+        self.plant_scope = wrapping(role="muted")
+        body.addWidget(self.plant_scope)
         self.category = wrapping(role="result")
         body.addWidget(self.category)
         self.summary = wrapping(role="muted")
@@ -797,6 +827,8 @@ class LeafCheck(QMainWindow):
 
     def clear_result(self):
         self.result = None
+        self.plant_result.hide()
+        self.plant_scope.hide()
         self.category.clear()
         self.summary.clear()
         self.training_chart.hide()
@@ -835,6 +867,7 @@ class LeafCheck(QMainWindow):
         self.train.setEnabled(False)
         self.restore_model.setEnabled(False)
         self.analyze.setEnabled(False)
+        self.plant_choice.setEnabled(False)
         self.settings_button.setEnabled(False)
         QTimer.singleShot(0, lambda: self.start_worker(online, restore))
 
@@ -851,7 +884,8 @@ class LeafCheck(QMainWindow):
             self.operation_failed(online, restore=restore)
             self.finish_analysis()
             return
-        self.worker = Analysis(self.library, None if online else self.image, self.settings, self, restore=restore)
+        self.worker = Analysis(self.library, None if online else self.image, self.settings, self,
+                               restore=restore, selected_plant=self.plant_choice.currentData())
         handler = self.show_restore_result if restore else self.show_training_result if online else self.show_result
         self.worker.completed.connect(handler)
         self.worker.failed.connect(lambda message: self.operation_failed(online, message, restore=restore))
@@ -918,15 +952,34 @@ class LeafCheck(QMainWindow):
         self.message.setText(result.notice or ("CNN 분석이 완료되었습니다." if result.guess else ""))
         self.details.clear()
         self.reference.clear()
+        plant = label_parts(result.confirmed)[0] if result.confirmed else result.plant
+        if plant:
+            if result.confirmed:
+                source = "저장된 정답"
+            elif result.plant_score is None:
+                source = "직접 선택"
+            else:
+                source = f"모델 점수 {result.plant_score:.0%}"
+            self.plant_result.setText(f"식물 종류 · {plant_name(plant)} · {source}")
+        self.plant_result.setVisible(bool(plant))
+        if result.trained_plants:
+            names = ", ".join(plant_name(item) for item in result.trained_plants)
+            self.plant_scope.setText(f"자동 판별 범위 · {names}")
+        self.plant_scope.setVisible(bool(result.trained_plants) and not result.confirmed)
         if result.confirmed:
-            self.category.setText(display_name(result.confirmed))
+            self.category.setText(condition_name(result.confirmed))
             self.summary.setText("이 사진에 저장된 정답")
         elif result.abstained:
-            self.category.setText(ABSTAIN_TITLE)
-            self.summary.setText(RETAKE_MESSAGE)
+            if plant:
+                self.category.setText("잎 상태 판별 보류")
+                self.summary.setText(RETAKE_MESSAGE if result.states_available else
+                                     "이 식물의 상태를 비교할 학습 자료가 부족합니다.")
+            else:
+                self.category.setText("식물 종류 판별 보류")
+                self.summary.setText("종류를 알고 있다면 직접 선택하세요. " + RETAKE_MESSAGE)
         elif result.guess:
-            self.category.setText(display_name(result.guess))
-            self.summary.setText("CNN 예측 후보 · 모델 점수와 참고 사진을 확인하세요.")
+            self.category.setText(condition_name(result.guess))
+            self.summary.setText("선택된 식물의 잎 상태 후보와 참고 사진입니다.")
         else:
             self.category.setText("학습 자료가 부족합니다")
             self.summary.setText("분류를 시작하려면 식물·상태 조합이 두 가지 이상 필요합니다. "
@@ -951,7 +1004,8 @@ class LeafCheck(QMainWindow):
     def save_feedback(self):
         if self.result is None:
             return
-        dialog = FeedbackDialog(self.library.labels(), self.result.confirmed or self.result.guess, self)
+        dialog = FeedbackDialog(self.library.labels(), self.result.confirmed or self.result.guess, self,
+                                initial_plant=self.result.plant)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
@@ -983,6 +1037,7 @@ class LeafCheck(QMainWindow):
         if self.close_when_finished:
             self.close()
             return
+        self.plant_choice.setEnabled(True)
         self.settings_button.setEnabled(True)
         self.refresh_download_status()
         self.train.setEnabled(self.settings.use_public)

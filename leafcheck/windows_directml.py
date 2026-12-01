@@ -122,7 +122,7 @@ class DirectMLPredictor:
             raise DeviceUnavailableError(DIRECTML_UNAVAILABLE)
         self.session.disable_fallback()
 
-    def predict(self, model, labels, image):
+    def predict(self, model, labels, image, *, selected_plant=None):
         import torch
 
         from leafcheck.desktop_model import model_input, predictions_and_box
@@ -131,4 +131,5 @@ class DirectMLPredictor:
             logits, maps = self.session.run(None, {"image": model_input(image).unsqueeze(0).contiguous().numpy()})
         except Exception as error:
             raise DeviceUnavailableError(DIRECTML_UNAVAILABLE) from error
-        return predictions_and_box(model, labels, torch.from_numpy(logits), torch.from_numpy(maps), image.size)
+        return predictions_and_box(model, labels, torch.from_numpy(logits), torch.from_numpy(maps), image.size,
+                                   selected_plant=selected_plant)
