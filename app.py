@@ -21,6 +21,7 @@ from leafcheck.diseases import (
     TOMATO_DISEASES, condition_name, display_name, health_status, label_parts, plant_name,
 )
 from leafcheck.images import PHOTO_QUALITY_MESSAGES, photo_quality_issue, read_image
+from leafcheck.metrics import DETAIL_METRICS, METRIC_EXPLANATION
 
 ROOT = Path(__file__).resolve().parent
 ARTIFACTS = Path(os.environ.get("LEAFCHECK_ARTIFACTS", ROOT / "artifacts"))
@@ -329,24 +330,44 @@ def performance_chart(points):
     }, theme=None)
 
 
+def metric_columns(report, by_class, prefix=""):
+    averages = by_class.get("macro avg", {})
+    columns = {}
+    for key, label in DETAIL_METRICS:
+        value = report.get(f"{prefix}{key}")
+        if value is None and key.startswith("macro_"):
+            value = averages.get(key.removeprefix("macro_"))
+        columns[label] = f"{value:.4f}" if value is not None else "미측정"
+    return columns
+
+
 def field_performance():
     if not FIELD_REPORT.is_file():
         return
     st.markdown("### 현장 사진 평가")
     try:
         report = json.loads(FIELD_REPORT.read_text(encoding="utf-8"))
-        points = [point for key, result in report["models"].items()
+        models = report["models"]
+        points = [point for key, result in models.items()
                   for point in performance_points(MODEL_NAMES[key], result["accuracy"], result.get("decision"))]
+        rows = [{
+            "모델": MODEL_NAMES[key],
+            "정확도": f"{result['accuracy']:.1%}",
+            "평가 사진": report.get("count"),
+            **metric_columns(result, result.get("per_class", {})),
+        } for key, result in models.items()]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         st.warning("현장 사진 평가 파일을 읽을 수 없습니다.")
         return
     performance_chart(points)
+    st.dataframe(rows, hide_index=True, width="stretch")
 
 
 def performance(reports):
     st.markdown("### CNN과 MobileNetV2 비교")
     st.caption("판별률은 전체 평가 사진 중 품질 검사와 모델 점수 기준을 모두 통과한 비율입니다. "
                "판별 정확도는 해당 사진 중 정답을 맞힌 비율입니다. 이 지표에는 미지원 입력 검사를 반영하지 않습니다.")
+    st.caption(METRIC_EXPLANATION)
     if not reports:
         st.info("학습을 실행하면 정확도, Macro F1, 혼동 행렬이 여기에 표시됩니다.")
         field_performance()
@@ -355,14 +376,15 @@ def performance(reports):
                        for point in performance_points(MODEL_NAMES[key], report["test_accuracy"], report.get("test_decision"))])
     rows = [{
         "모델": MODEL_NAMES[key],
-        "Macro F1": f"{report['test_macro_f1']:.4f}",
+        "정확도": f"{report['test_accuracy']:.1%}",
+        **metric_columns(report, report["classification_report"], "test_"),
         "테스트 이미지": report["split_sizes"]["test"],
         "파라미터": f"{report['parameters']:,}",
         "초기화": report["initialization"],
         "학습 시간(초)": report["training_seconds"],
     } for key, report in reports.items()]
     st.dataframe(rows, hide_index=True, width="stretch")
-    st.caption("Macro F1은 각 범주의 F1 점수에 같은 가중치를 줍니다. 초기화 방식과 학습 가능한 파라미터 수도 결과에 영향을 줍니다.")
+    st.caption("초기화 방식과 학습 가능한 파라미터 수도 결과에 영향을 줍니다.")
     model = st.selectbox("자세히 볼 모델", list(reports), format_func=MODEL_NAMES.get, key="report_model")
     report = reports[model]
     st.caption(f"검증 Macro F1 기준으로 선택한 에포크는 {report['best_epoch']}입니다.")

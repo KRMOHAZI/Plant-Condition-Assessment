@@ -78,7 +78,7 @@ class TrainingResult:
     complete: bool
     trained: bool
     compared: bool = False
-    evaluation: tuple[dict, dict] | None = None
+    evaluation: tuple[dict | None, dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -380,13 +380,17 @@ class Library:
 
         def review(before, before_labels, after, after_labels):
             nonlocal compared, evaluation
-            compared = True
+            compared = before is not None
             if evaluating:
                 evaluating()
             photos = self.evaluation_photos(cancelled)
             if photos and not cancelled():
-                evaluation = (validation_counts(before, before_labels, photos, cancelled),
-                              validation_counts(after, after_labels, photos, cancelled))
+                labels = sorted(set(before_labels) | set(after_labels) | {label for label, _ in photos})
+                before_counts = (validation_counts(before, before_labels, photos, cancelled, evaluation_labels=labels)
+                                 if before is not None else None)
+                after_counts = validation_counts(after, after_labels, photos, cancelled, evaluation_labels=labels)
+                if not cancelled():
+                    evaluation = before_counts, after_counts
 
         downloaded, complete = self.fetch_examples(fetching, cancelled, online=True, saving=saving)
         model, _, examples = self.fit(settings, training, cancelled, force=True, review=review)

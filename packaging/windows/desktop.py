@@ -23,6 +23,7 @@ from leafcheck.diseases import (
     DESKTOP_FEEDBACK_LABELS, DESKTOP_PLANTS, TOMATO_DISEASES, condition_name, desktop_label, display_name,
     label_parts, plant_name,
 )
+from leafcheck.metrics import DETAIL_METRICS, METRIC_EXPLANATION
 from leafcheck.settings import DESKTOP_DEVICE_LABELS, AnalysisSettings, EPOCHS, EXAMPLE_LIMITS, load_settings, save_settings
 from leafcheck.windows_directml import preferred_adapter
 
@@ -128,20 +129,40 @@ class TrainingChart(QWidget):
                 bar.setRange(0, 1000)
                 bar.setTextVisible(False)
                 bar.setAccessibleName(f"{metric} · {name}")
+                caption = label(name, "muted")
                 value = label(role="muted")
-                layout.addWidget(label(name, "muted"), row + offset, 0)
+                layout.addWidget(caption, row + offset, 0)
                 layout.addWidget(bar, row + offset, 1)
                 layout.addWidget(value, row + offset, 2)
-                pair.append((bar, value))
+                pair.append((caption, bar, value))
             self.bars.append(pair)
+        row = 1 + 3 * len(self.bars)
+        layout.addWidget(label("평가 지표", "heading"), row, 0)
+        self.previous_header = label("이전", "muted")
+        layout.addWidget(self.previous_header, row, 1)
+        layout.addWidget(label("새 모델", "muted"), row, 2)
+        self.metric_values = {}
+        for index, (key, name) in enumerate(DETAIL_METRICS, row + 1):
+            layout.addWidget(label(name), index, 0)
+            previous, current = label(role="muted"), label(role="muted")
+            layout.addWidget(previous, index, 1)
+            layout.addWidget(current, index, 2)
+            self.metric_values[key] = previous, current
+        layout.addWidget(wrapping(METRIC_EXPLANATION, "muted"), row + 1 + len(DETAIL_METRICS), 0, 1, 3)
 
     def show_metrics(self, before, after):
-        self.heading.setText(f"학습 전후 비교 · 평가 사진 {before['total']}장")
+        title = "학습 전후 비교" if before is not None else "모델 성능"
+        self.heading.setText(f"{title} · 평가 사진 {after['total']}장")
+        self.previous_header.setVisible(before is not None)
         for column, counts in enumerate((before, after)):
-            total, judged = counts["total"], counts["judged"]
-            pairs = ((counts["top_correct"], total), (judged, total), (counts["correct"], judged))
+            available = counts is not None
+            counts = counts or {}
+            total, judged = counts.get("total", 0), counts.get("judged", 0)
+            pairs = ((counts.get("top_correct", 0), total), (judged, total), (counts.get("correct", 0), judged))
             for index, (numerator, denominator) in enumerate(pairs):
-                bar, value = self.bars[index][column]
+                caption, bar, value = self.bars[index][column]
+                caption.setVisible(available)
+                value.setVisible(available)
                 bar.setVisible(bool(denominator))
                 if denominator:
                     rate = numerator / denominator
@@ -150,6 +171,10 @@ class TrainingChart(QWidget):
                     value.setText(f"{rate:.1%}")
                 else:
                     value.setText("판별 0건" if index == 2 else "평가 사진 없음")
+            for key, pair in self.metric_values.items():
+                value = counts.get(key)
+                pair[column].setVisible(available)
+                pair[column].setText(f"{value:.4f}" if value is not None else "미측정")
         self.show()
 
 
@@ -849,7 +874,7 @@ class LeafCheck(QMainWindow):
         self.message.setText(f"CNN 학습 중… {epoch}/{total}회 · 사진 {count}장")
 
     def show_evaluation_progress(self):
-        self.message.setText("같은 평가 사진으로 학습 전후 모델을 비교하는 중…")
+        self.message.setText("별도 평가 사진으로 모델 성능을 측정하는 중…")
 
     def show_training_result(self, result):
         if result.trained:
@@ -866,15 +891,15 @@ class LeafCheck(QMainWindow):
             if result.evaluation:
                 self.show_training_comparison(*result.evaluation)
             elif result.compared:
-                self.details.setText("비교에 사용할 평가 사진을 확보하지 못했습니다. 이전 모델은 복원할 수 있습니다.")
+                self.details.setText("비교할 평가 사진을 확보하지 못했습니다. 이전 모델은 복원할 수 있습니다.")
             else:
-                self.details.setText("첫 모델을 학습했습니다. 다음 온라인 학습에서 결과를 비교합니다.")
+                self.details.setText("모델 성능을 측정할 평가 사진을 확보하지 못했습니다.")
         self.refresh_summary()
 
     def show_training_comparison(self, before, after):
         self.training_chart.show_metrics(before, after)
         declined = [f"{display_name(label)} {count}/{total} → {after['per_class'][label][0]}/{total}"
-                    for label, (count, total) in before["per_class"].items()
+                    for label, (count, total) in (before or {}).get("per_class", {}).items()
                     if after["per_class"][label][0] < count]
         self.details.setText("\n".join(["보류 전 정답이 줄어든 범주", *declined]) if declined else "")
 

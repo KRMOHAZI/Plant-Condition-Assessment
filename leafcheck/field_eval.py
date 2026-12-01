@@ -15,6 +15,7 @@ from leafcheck import MODEL_NAMES
 from leafcheck.diseases import TOMATO_DISEASES, display_name
 from leafcheck.decision import checkpoint_digest, decision_metrics, load_threshold
 from leafcheck.images import photo_quality_issue, read_image
+from leafcheck.metrics import classification_metrics
 
 MANIFEST = Path(__file__).with_name("plantdoc_field.tsv")
 PLANTDOC_REVISION = "5467f6012d78d1c446145d5f582da6096f852ae8"
@@ -64,7 +65,7 @@ def prepare(output, manifest=MANIFEST):
 
 def evaluate(data, artifacts, device):
     import torch
-    from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
+    from sklearn.metrics import classification_report, confusion_matrix
     from torchvision.datasets import ImageFolder
 
     from leafcheck.devices import resolve_device
@@ -91,6 +92,7 @@ def evaluate(data, artifacts, device):
 
     samples = []
     seen = {}
+    probabilities = {name: [] for name in models}
     for filename, target in dataset.samples:
         path = Path(filename)
         content = path.read_bytes()
@@ -102,19 +104,24 @@ def evaluate(data, artifacts, device):
         seen[key] = relative
         predictions = {}
         for name, model in models.items():
-            label, score = model.predict(image)[0]
+            ranked = model.predict(image)
+            label, score = ranked[0]
+            scores = dict(ranked)
             predictions[name] = {"label": label, "score": score}
+            probabilities[name].append([scores[label] for label in LABELS])
         samples.append({"path": relative, "sha256": sha256(content).hexdigest(), "pixel_sha256": key[1].hex(),
                         "quality_issue": photo_quality_issue(image),
                         "label": LABELS[target], "predictions": predictions})
 
     expected = [sample["label"] for sample in samples]
+    indices = {label: index for index, label in enumerate(LABELS)}
+    expected_indices = [indices[label] for label in expected]
     for name, result in results.items():
         predictions = [sample["predictions"][name] for sample in samples]
         predicted = [prediction["label"] for prediction in predictions]
+        predicted_indices = [indices[label] for label in predicted]
+        result.update(classification_metrics(expected_indices, predicted_indices, probabilities[name]))
         result.update(
-            accuracy=accuracy_score(expected, predicted),
-            macro_f1=f1_score(expected, predicted, labels=LABELS, average="macro", zero_division=0),
             per_class=classification_report(expected, predicted, labels=LABELS, output_dict=True, zero_division=0),
             confusion_matrix=confusion_matrix(expected, predicted, labels=LABELS).tolist(),
             decision=decision_metrics(zip(expected, predicted,

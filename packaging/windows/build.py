@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-APP_VERSION = "1.8.9"
+APP_VERSION = "1.9.0"
 INSTALLER_NAME = f"LeafCheck-Setup-{APP_VERSION}.exe"
 PYTHON_VERSION = "3.12.10"
 PYTHON_PACKAGE = (
@@ -198,8 +198,8 @@ def build(output, go, makensis, torch_wheel=None):
         shutil.copy2(HERE / "desktop.py", bundle)
         sources = bundle / "leafcheck"
         sources.mkdir()
-        for filename in ("__init__.py", "decision.py", "devices.py", "diseases.py", "images.py", "comparison.py",
-                         "settings.py", "desktop_model.py", "desktop_chat.py", "codex_chat.py", "windows_directml.py",
+        for filename in ("__init__.py", "decision.py", "devices.py", "diseases.py", "images.py", "metrics.py",
+                         "comparison.py", "settings.py", "desktop_model.py", "desktop_chat.py", "codex_chat.py", "windows_directml.py",
                          "reference_examples.tsv", "online_training_examples.tsv", "desktop_evaluation.tsv"):
             shutil.copy2(ROOT / "leafcheck" / filename, sources)
         shutil.copy2(HERE / "USAGE.txt", bundle)

@@ -20,10 +20,11 @@ from matplotlib import pyplot as plt
 from leafcheck.decision import decision_metrics
 from leafcheck.devices import resolve_device
 from leafcheck.images import photo_quality_issue, read_image
+from leafcheck.metrics import classification_metrics
 from leafcheck.model import MODEL_NAMES, build_model, image_transform
 
 
-def run_epoch(model, loader, device, criterion, optimizer=None, frozen_features=False, scores=None):
+def run_epoch(model, loader, device, criterion, optimizer=None, frozen_features=False, probabilities=None):
     training = optimizer is not None
     model.train(training)
     if training and frozen_features:
@@ -43,8 +44,8 @@ def run_epoch(model, loader, device, criterion, optimizer=None, frozen_features=
             total_loss += loss.item() * labels.size(0)
             expected.extend(labels.cpu().tolist())
             predicted.extend(logits.argmax(dim=1).cpu().tolist())
-            if scores is not None:
-                scores.extend(logits.softmax(dim=1).amax(dim=1).cpu().tolist())
+            if probabilities is not None:
+                probabilities.extend(logits.softmax(dim=1).cpu().tolist())
     return total_loss / len(expected), expected, predicted
 
 
@@ -130,9 +131,11 @@ def train_model(args, architecture, datasets, device):
 
     seconds = perf_counter() - started
     model.load_state_dict(best_state)
-    test_scores = []
-    _, test_labels, test_predictions = run_epoch(model, loaders["test"], device, criterion, scores=test_scores)
+    probabilities = []
+    _, test_labels, test_predictions = run_epoch(model, loaders["test"], device, criterion, probabilities=probabilities)
+    test_scores = (row[predicted] for row, predicted in zip(probabilities, test_predictions))
     test_quality = (test_photo_quality(path) for path, _ in datasets["test"].samples)
+    test_metrics = classification_metrics(test_labels, test_predictions, probabilities)
     metrics = {
         "architecture": architecture,
         "labels": labels,
@@ -145,8 +148,7 @@ def train_model(args, architecture, datasets, device):
         "training_seconds": round(seconds, 2),
         "best_epoch": best_epoch,
         "validation_macro_f1": best_score[0],
-        "test_accuracy": accuracy_score(test_labels, test_predictions),
-        "test_macro_f1": f1_score(test_labels, test_predictions, labels=class_indices, average="macro", zero_division=0),
+        **{f"test_{name}": value for name, value in test_metrics.items()},
         "test_decision": decision_metrics(zip(test_labels, test_predictions, test_scores, test_quality)),
         "classification_report": classification_report(
             test_labels, test_predictions, labels=class_indices, target_names=labels,

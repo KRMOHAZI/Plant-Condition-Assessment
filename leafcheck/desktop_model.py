@@ -15,6 +15,7 @@ from torch import nn
 from leafcheck.decision import should_abstain
 from leafcheck.diseases import desktop_label
 from leafcheck.images import photo_quality_issue, read_image
+from leafcheck.metrics import classification_metrics
 
 SIZE = 64
 BATCH_SIZE = 32
@@ -174,8 +175,8 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
     if cancelled():
         return None, labels
     model.eval()
-    if review is not None and baseline is not None:
-        review(*baseline, model, labels)
+    if review is not None:
+        review(*(baseline or (None, [])), model, labels)
     if cancelled():
         return None, labels
     previous = (saved or {}).get("previous")
@@ -188,20 +189,36 @@ def load_or_train(path, examples, settings, progress, cancelled, *, force=False,
 
 
 @torch.inference_mode()
-def predict(model, labels, image):
+def prediction_scores(model, image):
     device = next(model.parameters()).device
     batch = model_input(image).unsqueeze(0).to(device)
-    scores = model(batch).softmax(dim=1)[0].cpu()
+    return model(batch).softmax(dim=1)[0].cpu()
+
+
+def predict(model, labels, image):
+    scores = prediction_scores(model, image)
     return [(labels[index], float(scores[index])) for index in scores.argsort(descending=True)[:3].tolist()]
 
 
-def validation_counts(model, labels, photos, cancelled):
+def validation_counts(model, labels, photos, cancelled, *, evaluation_labels=None):
+    if evaluation_labels is None:
+        evaluation_labels = sorted(set(labels) | {label for label, _ in photos})
+    indices = {label: index for index, label in enumerate(evaluation_labels)}
+    model_indices = [indices[label] for label in labels]
     judged = correct = top_correct = 0
     per_class = defaultdict(lambda: [0, 0])
+    expected_ids, predicted_ids, probabilities = [], [], []
     for actual, image in photos:
         if cancelled():
             break
-        predicted, score = predict(model, labels, image)[0]
+        scores = prediction_scores(model, image)
+        best = int(scores.argsort(descending=True)[0])
+        predicted, score = labels[best], float(scores[best])
+        row = np.zeros(len(indices))
+        row[model_indices] = scores.numpy()
+        probabilities.append(row)
+        expected_ids.append(indices[actual])
+        predicted_ids.append(indices[predicted])
         matched = predicted == actual
         top_correct += matched
         matches, total = per_class[actual]
@@ -209,8 +226,8 @@ def validation_counts(model, labels, photos, cancelled):
             judged += 1
             correct += matched
         per_class[actual] = [matches + matched, total + 1]
-    return {"total": len(photos), "judged": judged, "correct": correct, "top_correct": top_correct,
-            "per_class": dict(per_class)}
+    return {"total": len(expected_ids), "judged": judged, "correct": correct, "top_correct": top_correct,
+            "per_class": dict(per_class), **classification_metrics(expected_ids, predicted_ids, probabilities)}
 
 
 def prediction_with_box(model, labels, image):
